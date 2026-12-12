@@ -22,6 +22,7 @@ const uiHTML = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#FFFDF8">
+<link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
 <title>mem — wiki</title>
 <script nonce="__CSP_NONCE__">
 /* Paint the persisted palette/theme before first paint; the main script keeps them in sync. */
@@ -198,9 +199,9 @@ header{
 .hamburger{display:none}
 .brand{display:flex;align-items:center;gap:10px;flex:none}
 .brand .mark{
-  display:grid;place-items:center;width:36px;height:36px;border-radius:var(--r-md);
-  background:var(--pri-fill);color:var(--on-fill);font:700 var(--fs-xl)/1 var(--font-display);
+  display:grid;place-items:center;width:36px;height:36px;border-radius:10px;
 }
+.brand .mark svg{display:block;width:36px;height:36px}
 .brand .name{font:700 var(--fs-xl)/1.1 var(--font-display);letter-spacing:-.01em}
 .brand .sub{font:700 var(--fs-2xs)/1 var(--font-sans);color:var(--ink-2);text-transform:uppercase;letter-spacing:.14em}
 .grow{flex:1;min-width:0}
@@ -332,7 +333,13 @@ dialog .row{display:flex;gap:8px;justify-content:flex-end}
 <a class="skip" href="#content">ข้ามไปเนื้อหา</a>
 <header>
   <button class="btn icon hamburger" id="menu-btn" type="button" aria-label="เปิดเมนู" aria-expanded="false">☰</button>
-  <div class="brand"><span class="mark" aria-hidden="true">m</span><span class="name">mem</span><span class="sub">wiki</span></div>
+  <div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#0B0A09"/>
+  <g transform="translate(32 32) rotate(-6)">
+    <path d="M -16 -21 H 12 L 21 -12 V 16 A 5 5 0 0 1 16 21 H -16 A 5 5 0 0 1 -21 16 V -16 A 5 5 0 0 1 -16 -21 Z" fill="#FAF8D0"/>
+    <g fill="none" stroke="#0B0A09" stroke-width="3.6" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+    <path d="M -12 12 V -6 A 6 6 0 0 1 0 -6 V 12 M 0 -6 A 6 6 0 0 1 12 -6 V 12"/>
+    </g>
+  </g></svg></span><span class="name">mem</span><span class="sub">wiki</span></div>
   <div class="grow"></div>
   <div class="search">
     <span class="ico" aria-hidden="true">⌕</span>

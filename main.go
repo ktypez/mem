@@ -143,6 +143,7 @@ func runServer() error {
 	mux.HandleFunc("/api/inbox", handleInbox)
 
 	// UI (the font route must be registered before the catch-all)
+	mux.HandleFunc("/ui/icon.svg", handleUIIcon)
 	mux.HandleFunc("/ui/fonts/", handleUIFont)
 	mux.HandleFunc("/", handleUI)
 
