@@ -1,5 +1,5 @@
 [Unit]
-Description=mem — Wiki Memory Service (Markdown pages + SQLite FTS5)
+Description=mem — Wiki Memory Service (Blood: markdown pages + substring search)
 After=network.target
 
 [Service]

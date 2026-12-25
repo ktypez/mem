@@ -1,0 +1,109 @@
+namespace mem
+
+// The organizer: safe, boring housekeeping for the wiki.
+//   - drop exact duplicate fact lines inside a page
+//   - report facts that appear on more than one page
+//   - hard-delete trash older than MEM_TRASH_DAYS (default 30)
+//   - log the run summary into the "mem-organizer" page
+
+@derive(std.Json, Eq, Show)
+pub struct OrganizeResult {
+    pages: u64,
+    deduped: u64,
+    cross_page: u64,
+    trash_removed: u64,
+}
+
+fn is_fact_line(line: str) -> bool {
+    let t = line.trim()
+    t.starts_with("- ") || t.starts_with("* ")
+}
+
+// normalize_fact_line strips the bullet and the trailing provenance so the same
+// fact written on two pages (or with different timestamps) is recognized.
+fn normalize_fact_line(line: str) -> str {
+    let s = line.trim()
+    if s.starts_with("- ") {
+        s = s[2..].clone()
+    } else if s.starts_with("* ") {
+        s = s[2..].clone()
+    }
+    let sep = try { std.text.rfind(s, " — ")? } catch { _ => 0xFFFF_FFFF_FFFF_FFFF }
+    if sep != 0xFFFF_FFFF_FFFF_FFFF && sep > 0 {
+        s = s[0..sep].clone()
+    }
+    s.trim().clone()
+}
+
+// rotate_trash hard-deletes trashed pages older than the retention window.
+fn rotate_trash() -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let days = 30u64
+    if std.sys.Env.var("MEM_TRASH_DAYS") is .Some(v) {
+        let n = std.num.parse_u64(v.trim()) ?? 30u64
+        days = n
+    }
+    let now = std.sys.Clock.wall()
+    let cutoff_ns = now.ns - days.to_i64() * 24i64 * 3600i64 * 1_000_000_000i64
+    let trash = std.path.join(wiki_dir(), "trash")
+    let entries = std.sys.Fs.list(trash) ?? return 0
+    let n = 0u64
+    for e in entries {
+        let path = std.path.join(trash, e.name)
+        let st = try { std.sys.Fs.stat(path)? } catch { _ => continue }
+        if st.modified.ns < cutoff_ns {
+            let ok = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+            if ok { n += 1 }
+        }
+    }
+    n
+}
+
+// run_organize performs one pass and returns the summary.
+pub fn run_organize() -> OrganizeResult needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let pages = list_pages()
+    let res = OrganizeResult { pages: pages.len(), deduped: 0, cross_page: 0, trash_removed: 0 }
+    let fact_pages = std.Map.new<str, u64>()
+    for p in pages {
+        let full = load_page(p.slug) ?? continue
+        let lines = full.body.split("\n")
+        let seen = std.Map.new<str, u64>()
+        let changed = false
+        let out = ""
+        let first = true
+        for line in lines {
+            if is_fact_line(line) {
+                let key = normalize_fact_line(line)
+                if !key.is_empty() {
+                    if seen.contains(key) {
+                        changed = true
+                        res.deduped += 1
+                        continue
+                    }
+                    seen.insert(key.clone(), 1u64)
+                    let prev = fact_pages.lookup(key) ?? 0u64
+                    fact_pages.insert(key.clone(), prev + 1)
+                }
+            }
+            if !first {
+                out.push("\n")
+            }
+            first = false
+            out.push(line)
+        }
+        if changed {
+            full.body = out
+            let _ = save_page(full)
+        }
+    }
+    let cross = 0u64
+    for n in fact_pages.values() {
+        if n > 1 {
+            cross += 1
+        }
+    }
+    res.cross_page = cross
+    res.trash_removed = rotate_trash()
+    let summary = "organize run: ${res.pages} pages, ${res.deduped} duplicate line(s) removed, ${res.cross_page} cross-page fact(s), ${res.trash_removed} trashed file(s)"
+    let _ = append_fact("mem-organizer", "", summary, "mem-organizer")
+    res
+}

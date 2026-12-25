@@ -1,59 +1,72 @@
 ---
 name: mem-service-ops
 description: Use when deploying or verifying the mem service.
-version: 2.0.0
+version: 3.0.0
 author: mem contributors
 license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [mem, wiki, go, sqlite, systemd, memory]
+    tags: [mem, wiki, blood, systemd, memory]
     related_skills: []
 ---
 
-# mem service operations (v2 — wiki mode)
+# mem service operations (v3 — Blood)
 
 mem is a wiki memory service: markdown pages on disk (`MEM_WIKI_DIR`, default
-`~/mem-wiki`) plus a derived SQLite FTS5 index. Full specification:
+`~/mem-wiki`) with no search index (live substring scan). Full specification:
 [`docs/SPEC.md`](../../../docs/SPEC.md) in the repo at
 `/home/admin/projects/mem`.
 
 ## Deploy / restart
 
 ```sh
-cd /home/admin/projects/mem
-go test ./... && CGO_ENABLED=0 go build -trimpath -o mem .
-sudo install -m 0755 -o root -g root mem /usr/local/bin/mem
+export PATH="$HOME/.blood/bin:$HOME/clang-local/bin:$PATH"
+export LD_LIBRARY_PATH="$HOME/clang-local/usr/lib/aarch64-linux-gnu:$HOME/clang-local/usr/lib"
+cd /home/admin/projects/mem/blood/mem
+blood test && blood build --release
+sudo install -m 0755 mem /usr/local/bin/mem
 sudo systemctl restart memory.service
-curl -s http://127.0.0.1:3200/health        # {"mode":"wiki",...}
+curl -s http://127.0.0.1:3200/health        # {"status":"ok","mode":"wiki",...}
 ```
 
-The service runs `/usr/local/bin/mem server` (static binary); the repo is
-only the build source. Unit: `memory.service` (env `/etc/mem/mem.env`).
-LAN entry: `mem-lan.socket` (socket-activated proxy to loopback).
+The service runs `/usr/local/bin/mem server` (Blood binary); the repo is the
+build source. Unit: `memory.service` (env `/etc/mem/mem.env`).
 
 ## Verify
 
 ```sh
 curl -s http://127.0.0.1:3200/health
-mem list                                    # pages exist
-mem search "anything" -limit 3              # FTS + LIKE fallback works
-systemctl list-timers mem-organize.timer    # nightly organizer scheduled
+vaultctl exec MEM_API_TOKEN --env MEM_API_TOKEN -- \
+  curl -s -H "Authorization: Bearer $MEM_API_TOKEN" \
+  'http://127.0.0.1:3200/v1/memory/brief?format=text&limit=3'
+systemctl list-timers mem-organize.timer      # nightly organizer scheduled
 ```
 
 ## Housekeeping
 
 ```sh
-mem organize                                # dedupe, trash rotation, index optimize
-mem backup --file backup.tar.gz             # gzipped tar of the wiki dir
-mem restore --file backup.tar.gz            # restore + rescan
-mem reindex                                 # rebuild index from files
+mem organize        # dedupe fact lines, rotate trash, log to mem-organizer page
 ```
+
+## Backup / recovery
+
+Single backup path: the wiki directory is a git repo mirrored to the private
+GitLab project; `mem-git-sync` commits and pushes after writes and on a timer.
+There is no HTTP backup/restore endpoint and no Salt backup (retired
+2026-12-25). Restore by cloning the mirror into `MEM_WIKI_DIR`.
+
+## MCP bridge / index refresher
+
+- `/usr/local/bin/mem-mcp` — Blood stdio MCP bridge (DSH, OpenCode, Gemini, pi).
+- `/usr/local/bin/mem-index` — Blood refresher for the `mem-index` block in
+  `~/AGENTS.md` (user timer every 10 minutes).
 
 ## Gotchas
 
-- `salt` and `pi-bolt` live in `~/.local/bin` (not on default non-login PATH);
-  `mem` is at `/usr/local/bin/mem`. Use full paths or export PATH.
-- Index `.mem-index.db*` is derived: never back it up, always `mem reindex` after
-  bulk hand edits.
-- Legacy v1 (Postgres graph) import: `mem import-legacy --file <old.json.gz>`.
+- Blood native builds need Clang 16+; on this host it is at `~/clang-local`
+  (set `LD_LIBRARY_PATH` for the compiler, not needed at runtime).
+- Blood 0.0.22 is pre-alpha; never enable Blood TLS — keep the service on
+  loopback behind vaultctl.
+- The legacy Go implementation stays at the repo root for rollback (see
+  `docs/LEGACY.md`); it still has the web UI and FTS5.

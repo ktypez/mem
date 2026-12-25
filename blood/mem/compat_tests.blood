@@ -1,0 +1,35 @@
+namespace mem
+
+test "extract appends fact" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let r = http.call(.Post, "/v1/memory/extract", "", "{\"text\":\"a new fact\",\"topic\":\"Notes\",\"source\":\"agent\"}")
+        assert r.status == 201
+        assert resp_text(r).contains("\"extracted\":1")
+        let p = http.call(.Get, "/v1/wiki/pages/Notes?format=text")
+        assert p.status == 200
+        assert resp_text(p).contains("a new fact")
+    }
+}
+
+test "health is unauthenticated" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let r = http.call(.Get, "/health")
+        assert r.status == 200
+        assert resp_text(r).contains("\"status\":\"ok\"")
+    }
+}
+
+test "backup endpoint is gone" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let r = http.call(.Get, "/v1/memory/backup")
+        assert r.status == 404
+    }
+}
+
+test "inbox is empty and nodes compat noop" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let i = http.call(.Get, "/v1/memory/inbox")
+        assert i.status == 200
+        assert resp_text(i).contains("\"count\":0")
+    }
+}

@@ -1,0 +1,701 @@
+namespace mem
+
+// Response shapes. Go's mem returns untyped maps; Blood derives JSON from
+// structs so the same field names are kept.
+
+@derive(std.Json, Eq, Show)
+pub struct ErrorBody { error: str }
+
+@derive(std.Json, Eq, Show)
+pub struct HealthBody {
+    status: str,
+    service: str,
+    mode: str,
+    pages: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StatsBody {
+    pages: u64,
+    nodes: u64,
+    edges: u64,
+    layers: std.Map<str, u64>,
+    status: std.Map<str, u64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PageList {
+    pages: Vec<Page>,
+    count: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PageBody {
+    title: str,
+    body: str,
+    slug: str,
+    tags: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StatusBody {
+    status: str,
+    synced: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchNode {
+    id: str,
+    body: str,
+    topic: str,
+    subject: str,
+    title: str,
+    page: str,
+    tags: Vec<str>,
+    layer: str,
+    status: str,
+    captured_at: str,
+    updated_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NodeList {
+    nodes: Vec<SearchNode>,
+    count: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchResponse {
+    results: Vec<SearchNode>,
+    count: u64,
+    semantic: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ContextBody { context: str }
+
+@derive(std.Json, Eq, Show)
+pub struct BriefList {
+    pages: Vec<PageBrief>,
+    count: u64,
+    total: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NodeAppend {
+    id: str,
+    slug: str,
+    page: str,
+    body: str,
+    source: str,
+    status: str,
+    created: bool,
+    appended: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExtractedNode {
+    id: str,
+    body: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExtractBody {
+    extracted: u64,
+    status: str,
+    source: str,
+    page: str,
+    slug: str,
+    created: bool,
+    nodes: Vec<ExtractedNode>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EmptyList {
+    nodes: Vec<str>,
+    count: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EdgesBody {
+    edges: Vec<str>,
+    count: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NoopBody {
+    status: str,
+    reason: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TrashBody {
+    status: str,
+    path: str,
+}
+
+// --- request helpers ---
+
+fn query_param(req: http.Request, key: str) -> Option<str> {
+    let raw = std.text.from_utf8_slice(req.query()) ?? ""
+    let pairs = http.parse_query_pairs(raw) ?? Vec.new<(str, str)>()
+    for pair in pairs {
+        if pair.0 == key {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+fn json_field_str(c: std.json.Cursor, key: str) -> str {
+    try { c.opt_str(key)?.clone() ?? "" } catch { std.json.Bad { .. } => "" }
+}
+
+fn parse_limit(req: http.Request, default_limit: u64, max_limit: u64) -> u64 {
+    let raw = query_param(req, "limit") ?? ""
+    let n = std.num.parse_u64(raw.trim()) ?? default_limit
+    if n < 1 || n > max_limit { default_limit } else { n }
+}
+
+fn writer_identity(req: http.Request, data: std.json.Cursor) -> str {
+    if req.header("X-Mem-Source") is .Some(v) {
+        let t = v.trim()
+        if !t.is_empty() {
+            return t.clone()
+        }
+    }
+    let src = json_field_str(data, "source").trim()
+    if !src.is_empty() {
+        return src.clone()
+    }
+    let bot = json_field_str(data, "bot_id").trim()
+    if !bot.is_empty() {
+        return bot.clone()
+    }
+    "agent"
+}
+
+fn json_str_at(c: std.json.Cursor, i: u64) -> Option<str> {
+    let item = try { c.index(i)? } catch { std.json.Bad { .. } => return .None }
+    let kind = item.kind() ?? .Null
+    if kind != .Str {
+        return .None
+    }
+    .Some(item.as_str() ?? "")
+}
+
+fn tags_from_cursor(data: std.json.Cursor) -> Vec<str> {
+    let out = Vec.new<str>()
+    let tc = try { data.opt_field("tags")? } catch { std.json.Bad { .. } => .None }
+    if tc is .Some(c) {
+        let kind = c.kind() ?? .Null
+        if kind == .Array {
+            let i = 0u64
+            while true {
+                let item = json_str_at(c, i)
+                if item is .None {
+                    break
+                }
+                let tt = (item ?? "").trim()
+                if !tt.is_empty() {
+                    out.push(tt.clone())
+                }
+                i += 1
+            }
+        } else if kind == .Str {
+            let raw = c.as_str() ?? ""
+            for part in raw.split(",") {
+                let t = part.trim()
+                if !t.is_empty() {
+                    out.push(t.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+
+// secret_equal compares two secrets in constant time without leaking their length.
+// An empty secret never matches.
+fn secret_equal(a: str, b: str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false
+    }
+    std.crypto.ct_eq(std.bytes.of_str(a), std.bytes.of_str(b))
+}
+
+fn authorized(req: http.Request) -> bool needs { std.sys.Env } {
+    let token = std.sys.Env.var("MEM_API_TOKEN") ?? ""
+    let steward = std.sys.Env.var("MEM_STEWARD_TOKEN") ?? ""
+    let required = !token.trim().is_empty() || !steward.trim().is_empty()
+    if !required {
+        return true
+    }
+    if req.bearer() is .Some(provided) {
+        let p = provided.trim()
+        return secret_equal(p, token.trim()) || secret_equal(p, steward.trim())
+    }
+    false
+}
+
+fn error_response(status: u16, msg: str) -> http.Response {
+    http.Response.json(status, ErrorBody { error: msg.clone() })
+}
+
+fn with_security_headers(r: http.Response) -> http.Response {
+    r.clone().with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Frame-Options", "DENY")
+}
+
+// --- handlers ---
+
+pub fn handle_health(req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let pages = list_pages().len()
+    let r = http.Response.json(200, HealthBody {
+        status: "ok".clone(), service: "mem".clone(), mode: "wiki".clone(), pages,
+    })
+    with_security_headers(r)
+}
+
+pub fn handle_stats(req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let pages = list_pages().len()
+    let layers = std.Map.new<str, u64>()
+    let status = std.Map.new<str, u64>()
+    status.insert("active".clone(), pages)
+    if (query_param(req, "format") ?? "").lower() == "text" {
+        let r = http.Response.text(200, "mem stats: ${pages} pages, 0 edges, status active=${pages}\n")
+        return with_security_headers(r)
+    }
+    let r = http.Response.json(200, StatsBody { pages, nodes: pages, edges: 0, layers, status })
+    with_security_headers(r)
+}
+
+pub fn handle_wiki_pages(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    match req.method() {
+        .Get => {
+            let pages = list_pages()
+            let out = Vec.new<Page>()
+            for p in pages {
+                let q = p.clone()
+                q.body = excerpt(q.body, "", 160)
+                out.push(q)
+            }
+            let r = http.Response.json(200, PageList { count: out.len(), pages: out })
+            with_security_headers(r)
+        }
+        .Post => {
+            let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+            let c = std.json.Cursor.new(std.bytes.of_str(body))
+            let title = json_field_str(c, "title")
+            let text = json_field_str(c, "body")
+            if title.trim().is_empty() && text.trim().is_empty() {
+                return with_security_headers(error_response(400, "title or body required"))
+            }
+            let slug = json_field_str(c, "slug")
+            let by = writer_identity(req, c)
+            let tags = tags_from_cursor(c)
+            let p = if !slug.trim().is_empty() {
+                upsert_page(slug, title, text, tags, by)
+            } else {
+                let s = slug_for_title(if title.trim().is_empty() { "Inbox".clone() } else { title.clone() })
+                upsert_page(s, title, text, tags, by)
+            }
+            match p {
+                .Some(page) => with_security_headers(http.Response.json(201, page)),
+                .None => with_security_headers(error_response(500, "unable to save page")),
+            }
+        }
+        _ => with_security_headers(error_response(405, "method not allowed")),
+    }
+}
+
+fn page_text(p: Page) -> str {
+    let b = ""
+    if !p.title.is_empty() {
+        b.push("# ${p.title}\n\n")
+    }
+    if !p.tags.is_empty() {
+        b.push("_tags: ${std.text.join(p.tags, ", ")}")
+        let d = brief_date(p.updated_at)
+        if !d.is_empty() {
+            b.push(" · updated ${d}")
+        }
+        b.push("_\n\n")
+    }
+    b.push(p.body.trim())
+    b.push("\n")
+    b
+}
+
+pub fn handle_wiki_page(mut req: http.Request, slug: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if slug.is_empty() {
+        return with_security_headers(error_response(400, "missing slug"))
+    }
+    match req.method() {
+        .Get => {
+            let p = load_page(slug)
+            if p is .None {
+                return with_security_headers(error_response(404, "page not found"))
+            }
+            let page = p ?? empty_page()
+            if (query_param(req, "format") ?? "").lower() == "text" {
+                return with_security_headers(http.Response.text(200, page_text(page)))
+            }
+            with_security_headers(http.Response.json(200, page))
+        }
+        .Put => {
+            let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+            let c = std.json.Cursor.new(std.bytes.of_str(body))
+            let title = json_field_str(c, "title")
+            let text = json_field_str(c, "body")
+            let by = writer_identity(req, c)
+            let tags = tags_from_cursor(c)
+            match upsert_page(slug, title, text, tags, by) {
+                .Some(page) => with_security_headers(http.Response.json(200, page)),
+                .None => with_security_headers(error_response(500, "unable to save page")),
+            }
+        }
+        .Delete => {
+            match delete_page(slug) {
+                .Some(dst) => with_security_headers(http.Response.json(200, TrashBody {
+                    status: "trashed".clone(), path: dst,
+                })),
+                .None => with_security_headers(error_response(404, "page not found")),
+            }
+        }
+        _ => with_security_headers(error_response(405, "method not allowed")),
+    }
+}
+
+pub fn handle_reindex(req: http.Request) -> http.Response {
+    if req.method() != .Post {
+        return with_security_headers(error_response(405, "method not allowed"))
+    }
+    let r = http.Response.json(200, StatusBody { status: "ok".clone(), synced: 0 })
+    with_security_headers(r)
+}
+
+pub fn handle_search(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let q = query_param(req, "q") ?? ""
+    let limit = parse_limit(req, 10, 200)
+    if req.method() == .Post {
+        let raw = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+        let c = std.json.Cursor.new(std.bytes.of_str(raw))
+        if q.is_empty() {
+            q = json_field_str(c, "query")
+        }
+        if (try { c.opt_u64("limit")? } catch { std.json.Bad { .. } => .None }) is .Some(v) {
+            limit = v
+        }
+    }
+    if limit < 1 || limit > 200 { limit = 10 }
+    let hits = search_wiki(q, limit)
+    if (query_param(req, "format") ?? "").lower() == "text" {
+        let b = "mem search: ${hits.len()} hit(s) for \"${q}\"\n"
+        for h in hits {
+            b.push(search_line(h))
+            b.push("\n")
+        }
+        return with_security_headers(http.Response.text(200, b))
+    }
+    let results = Vec.new<SearchNode>()
+    for h in hits {
+        results.push(SearchNode {
+            id: h.slug.clone(), body: h.excerpt.clone(), topic: h.title.clone(),
+            subject: h.title.clone(), title: h.title.clone(), page: h.slug.clone(),
+            tags: h.tags.clone(), layer: "semantic".clone(), status: "active".clone(),
+            captured_at: h.updated_at.clone(), updated_at: h.updated_at.clone(),
+        })
+    }
+    let r = http.Response.json(200, SearchResponse { count: results.len(), results, semantic: false })
+    with_security_headers(r)
+}
+
+pub fn handle_context(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let q = query_param(req, "q") ?? ""
+    let limit = parse_limit(req, 5, 50)
+    if req.method() == .Post {
+        let raw = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+        let c = std.json.Cursor.new(std.bytes.of_str(raw))
+        if q.is_empty() {
+            q = json_field_str(c, "query")
+        }
+        if (try { c.opt_u64("limit")? } catch { std.json.Bad { .. } => .None }) is .Some(v) {
+            limit = v
+        }
+    }
+    if limit < 1 || limit > 50 { limit = 5 }
+    let hits = search_wiki(q, limit)
+    let b = ""
+    let first = true
+    for h in hits {
+        if h.excerpt.trim().is_empty() {
+            continue
+        }
+        if !first {
+            b.push("\n---\n")
+        }
+        first = false
+        b.push("[${h.title}] ${h.excerpt}")
+    }
+    with_security_headers(http.Response.json(200, ContextBody { context: b }))
+}
+
+pub fn handle_brief(req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let pages = list_pages()
+    let limit = parse_limit(req, 8, 1000)
+    let out = Vec.new<PageBrief>()
+    let i = 0u64
+    for p in pages {
+        if i >= limit {
+            break
+        }
+        out.push(PageBrief {
+            title: p.title.clone(), slug: p.slug.clone(), tags: p.tags.clone(),
+            updated_at: p.updated_at.clone(), updated_by: p.updated_by.clone(),
+            preview: excerpt(p.body, "", 200),
+        })
+        i += 1
+    }
+    if (query_param(req, "format") ?? "").lower() == "text" {
+        let b = "mem index: ${out.len()} of ${pages.len()} pages (most recently updated)\n"
+        for p in out {
+            b.push(brief_line(p))
+            b.push("\n")
+        }
+        return with_security_headers(http.Response.text(200, b))
+    }
+    let r = http.Response.json(200, BriefList { count: out.len(), pages: out, total: pages.len() })
+    with_security_headers(r)
+}
+
+pub fn handle_nodes(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    match req.method() {
+        .Get => {
+            let nodes = Vec.new<SearchNode>()
+            for p in list_pages() {
+                nodes.push(SearchNode {
+                    id: p.slug.clone(), body: excerpt(p.body, "", 160), topic: p.title.clone(),
+                    subject: p.title.clone(), title: p.title.clone(), page: p.slug.clone(),
+                    tags: p.tags.clone(), layer: "semantic".clone(), status: "active".clone(),
+                    captured_at: p.updated_at.clone(), updated_at: p.updated_at.clone(),
+                })
+            }
+            let r = http.Response.json(200, NodeList { count: nodes.len(), nodes })
+            with_security_headers(r)
+        }
+        .Post => {
+            let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+            let c = std.json.Cursor.new(std.bytes.of_str(body))
+            let text = json_field_str(c, "body")
+            if text.trim().is_empty() {
+                return with_security_headers(error_response(400, "body is required and must be a non-empty string"))
+            }
+            let topic = json_field_str(c, "topic")
+            let subject = json_field_str(c, "subject")
+            let by = writer_identity(req, c)
+            let (p, created) = append_fact(topic, subject, text, by)
+            with_security_headers(http.Response.json(201, NodeAppend {
+                id: p.slug.clone(), slug: p.slug.clone(), page: p.title.clone(), body: text.clone(),
+                source: by.clone(), status: "active".clone(), created, appended: true,
+            }))
+        }
+        _ => with_security_headers(error_response(405, "method not allowed")),
+    }
+}
+
+pub fn handle_inbox(req: http.Request) -> http.Response {
+    if req.method() != .Get {
+        return with_security_headers(error_response(405, "method not allowed"))
+    }
+    with_security_headers(http.Response.json(200, EmptyList { nodes: Vec.new<str>(), count: 0 }))
+}
+
+pub fn handle_edges(req: http.Request) -> http.Response {
+    if req.method() != .Get {
+        return with_security_headers(error_response(405, "method not allowed"))
+    }
+    with_security_headers(http.Response.json(200, EdgesBody { edges: Vec.new<str>(), count: 0 }))
+}
+
+pub fn handle_extract(mut req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if req.method() != .Post {
+        return with_security_headers(error_response(405, "method not allowed"))
+    }
+    let raw = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+    let c = std.json.Cursor.new(std.bytes.of_str(raw))
+    let text = json_field_str(c, "text")
+    if text.trim().is_empty() {
+        return with_security_headers(error_response(400, "text required"))
+    }
+    let topic = json_field_str(c, "topic")
+    let subject = json_field_str(c, "subject")
+    let by = writer_identity(req, c)
+    let (p, created) = append_fact(topic, subject, text, by)
+    let nodes = Vec.new<ExtractedNode>()
+    nodes.push(ExtractedNode { id: p.slug.clone(), body: text.clone() })
+    with_security_headers(http.Response.json(201, ExtractBody {
+        extracted: 1, status: "active".clone(), source: by.clone(),
+        page: p.title.clone(), slug: p.slug.clone(), created, nodes,
+    }))
+}
+
+pub fn handle_node(mut req: http.Request, id: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if id.is_empty() {
+        return with_security_headers(error_response(400, "missing id"))
+    }
+    match req.method() {
+        .Get => {
+            match load_page(id) {
+                .Some(p) => with_security_headers(http.Response.json(200, SearchNode {
+                    id: p.slug.clone(), body: p.body.clone(), topic: p.title.clone(),
+                    subject: p.title.clone(), title: p.title.clone(), page: p.slug.clone(),
+                    tags: p.tags.clone(), layer: "semantic".clone(), status: "active".clone(),
+                    captured_at: p.updated_at.clone(), updated_at: p.updated_at.clone(),
+                })),
+                .None => with_security_headers(error_response(404, "not found")),
+            }
+        }
+        .Delete => {
+            match delete_page(id) {
+                .Some(dst) => with_security_headers(http.Response.json(200, TrashBody {
+                    status: "trashed".clone(), path: dst,
+                })),
+                .None => with_security_headers(error_response(404, "page not found")),
+            }
+        }
+        .Post => with_security_headers(http.Response.json(200, NoopBody {
+            status: "noop".clone(), reason: "wiki mode has no inbox; all writes are active".clone(),
+        })),
+        _ => with_security_headers(error_response(405, "method not allowed")),
+    }
+}
+
+// --- router ---
+
+fn match_prefix(path: str, prefix: str) -> bool {
+    path.len() >= prefix.len() && path[0..prefix.len()].clone() == prefix
+}
+
+layer MemApp: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", 0)?
+        b.add(.Get, "/v1/memory/stats", 1)?
+        b.add(.Get, "/v1/memory/brief", 2)?
+        b.add(.Get, "/v1/memory/search", 3)?
+        b.add(.Post, "/v1/memory/search", 4)?
+        b.add(.Get, "/v1/memory/context", 5)?
+        b.add(.Post, "/v1/memory/context", 6)?
+        b.add(.Get, "/v1/memory/nodes", 7)?
+        b.add(.Post, "/v1/memory/nodes", 8)?
+        b.add(.Get, "/api/brief", 9)?
+        b.add(.Get, "/v1/wiki/pages", 10)?
+        b.add(.Post, "/v1/wiki/pages", 11)?
+        b.add(.Post, "/v1/wiki/reindex", 12)?
+        b.add(.Post, "/v1/memory/extract", 13)?
+        b.add(.Get, "/v1/memory/inbox", 14)?
+        b.add(.Get, "/v1/memory/edges", 15)?
+        b.add(.Get, "/api/inbox", 16)?
+        b.add(.Get, "/api/nodes", 17)?
+        b.add(.Post, "/api/nodes", 18)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) ?? ""
+        if path != "/health" && !authorized(req) {
+            return with_security_headers(http.Response.json(401, ErrorBody { error: "valid bearer token required".clone() }))
+        }
+        if http.unmatched_response(req) is .Some(answer) {
+            // unmatched_response also answers 404/405 for registered routes;
+            // fall through to path-based dispatch only when truly unmatched.
+            if req.route_id == http.NO_ROUTE {
+                return dispatch_dynamic(mut req, path)
+            }
+            return with_security_headers(answer)
+        }
+        match req.route_id {
+            0 => handle_health(req),
+            1 => handle_stats(req),
+            2 => handle_brief(req),
+            3 => handle_search(mut req),
+            4 => handle_search(mut req),
+            5 => handle_context(mut req),
+            6 => handle_context(mut req),
+            7 => handle_nodes(mut req),
+            8 => handle_nodes(mut req),
+            9 => handle_brief(req),
+            10 => handle_wiki_pages(mut req),
+            11 => handle_wiki_pages(mut req),
+            12 => handle_reindex(req),
+            13 => handle_extract(mut req),
+            14 => handle_inbox(req),
+            15 => handle_edges(req),
+            16 => handle_inbox(req),
+            17 => handle_nodes(mut req),
+            18 => handle_nodes(mut req),
+            _ => with_security_headers(error_response(404, "not found")),
+        }
+    }
+}
+
+fn node_id(raw: str) -> str {
+    let id = raw.clone()
+    if id.ends_with("/promote") {
+        id = id[..id.len() - 8].clone()
+    }
+    if id.ends_with("/reject") {
+        id = id[..id.len() - 7].clone()
+    }
+    id
+}
+
+fn dispatch_dynamic(mut req: http.Request, path: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if match_prefix(path, "/v1/wiki/pages/") {
+        let slug = path[15..].clone()
+        return handle_wiki_page(mut req, slug)
+    }
+    if match_prefix(path, "/v1/memory/nodes/") {
+        let id = node_id(path[17..].clone())
+        return handle_node(mut req, id)
+    }
+    if match_prefix(path, "/api/nodes/") {
+        let id = node_id(path[11..].clone())
+        return handle_node(mut req, id)
+    }
+    with_security_headers(error_response(404, "not found"))
+}
+
+fn listen_addr() -> std.sys.SocketAddr needs { std.sys.Env } {
+    let raw = std.sys.Env.var("MEM_LISTEN_ADDR") ?? ""
+    let t = raw.trim()
+    if t.is_empty() {
+        return std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 3200u16)
+    }
+    let colon = try { std.text.rfind(t, ":")? } catch { _ => return std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 3200u16) }
+    let host = t[0..colon].trim()
+    let port = std.num.parse_u64(t[colon + 1..].trim()) ?? 3200u64
+    let ip = if host.is_empty() || host == "0.0.0.0" {
+        std.sys.Ipv4Addr.UNSPECIFIED
+    } else if host == "localhost" {
+        std.sys.Ipv4Addr.LOCALHOST
+    } else {
+        try { std.sys.Ipv4Addr.parse(host)? } catch { _ => std.sys.Ipv4Addr.LOCALHOST }
+    }
+    std.sys.SocketAddr.v4(ip, port.to_u16())
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, MemApp } {
+        let args = std.os.args()
+        if args.len() > 0 && args[0] == "organize" {
+            let res = run_organize()
+            std.sys.Stdio.write_out("organize run — pages=${res.pages} deduped=${res.deduped} crossPage=${res.cross_page} trashRemoved=${res.trash_removed}\n")?
+            return
+        }
+        let listener = std.sys.Net.listen(listen_addr(), std.sys.ListenOptions {})?
+        defer { std.sys.Net.close(move listener) ?? () }
+        http.serve_on(listener, http.ServeOptions {}, |_ms: u64| -> http.TickAction { .Continue })?
+    }
+}

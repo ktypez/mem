@@ -1,3 +1,8 @@
-mem
-mem.bak-*
-mem.new
+/mem
+/mem.bak-*
+/mem.new
+__pycache__/
+blood/*/.blood/
+blood/mem/mem
+blood/mem-mcp/mem_mcp
+blood/mem-index/mem_index

@@ -1,0 +1,46 @@
+namespace mem
+
+test "search excerpt" {
+    let body = "## Facts\n- invoice sent monthly — agent, 2026-11-14\n- another line\n"
+    let e = excerpt(body, "invoice", 40)
+    assert e.contains("invoice")
+    let empty = excerpt("   ", "x", 40)
+    assert empty.is_empty()
+}
+
+test "brief preview strips facts heading" {
+    let pv = brief_preview("## Facts\n- invoice sent monthly — agent\n", 200)
+    assert !pv.contains("## Facts")
+    assert pv.starts_with("invoice")
+}
+
+test "brief date" {
+    assert brief_date("2026-11-14T00:00:00Z") == "2026-11-14"
+    assert brief_date("") == ""
+    assert brief_date("2026-11-14") == "2026-11-14"
+}
+
+test "brief line" {
+    let p = PageBrief {
+        title: "Billing", slug: "billing", tags: ["ops"],
+        updated_at: "2026-11-14T00:00:00Z", updated_by: "agent",
+        preview: "## Facts\n- invoice sent monthly",
+    }
+    let line = brief_line(p)
+    assert line.starts_with("- billing")
+    assert line.contains("[ops]")
+    assert line.contains("2026-11-14")
+}
+
+test "search line" {
+    let h = SearchHit {
+        slug: "billing", title: "Billing", tags: ["ops"], body: "invoice",
+        excerpt: "invoice sent monthly", updated_at: "2026-11-14T00:00:00Z",
+    }
+    let line = search_line(h)
+    assert line.contains("- billing [ops]")
+}
+
+test "match query quotes" {
+    assert match_query(r#"foo "bar"#) == r#""foo" """bar""#
+}

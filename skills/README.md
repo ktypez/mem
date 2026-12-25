@@ -28,15 +28,13 @@ Copy `devops/mem-service-ops/` as a directory, preserving its `references/`, `sc
 - `devops/mem-service-ops/SKILL.md` — portable service workflow and safety rules.
 - `devops/mem-service-ops/references/clients.md` — REST/MCP client guidance.
 - `devops/mem-service-ops/scripts/verify-gate.sh` — optional live smoke test; creates and removes probes.
-- `devops/mem-service-ops/templates/mem-mcp.py` — optional stdio MCP bridge.
-- `devops/mem-service-ops/agents/openai.yaml` — optional Codex display metadata.
 
 ## Use with another agent
 
 - Agent Skills compatibility loads instructions; it does not install/configure/authenticate mem.
 - Use direct REST or a native integration when available. Use MCP only if the runtime supports or requires MCP.
-- The bridge reads `MEM_SERVICE_URL`, `MEM_SOURCE`, and `MEM_API_TOKEN` from its process environment; it never reads Hermes-specific secret files and fails closed without a token.
-- `MEM_SOURCE` is an asserted identity, not authentication. Keep sources outside `MEM_STEWARD_SOURCE` unless their writes should bypass the review inbox. Shared API-token auth does not independently verify the identity header.
+- The Blood MCP bridge (`blood/mem-mcp`) reads `MEM_SERVICE_URL`, `MEM_SOURCE`, and `MEM_API_TOKEN` from its process environment (falling back to `~/.hermes/.env` / `/etc/mem/mem.env`).
+- `MEM_SOURCE` is an asserted identity, not authentication. Shared API-token auth does not independently verify the identity header.
 
 ## Verify
 

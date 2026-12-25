@@ -1,0 +1,225 @@
+namespace mem
+
+// SearchHit is one search result: the page it came from plus a short excerpt.
+@derive(std.Json, Eq, Show)
+pub struct SearchHit {
+    slug: str,
+    title: str,
+    tags: Vec<str>,
+    body: str,
+    excerpt: str,
+    updated_at: str,
+}
+
+// excerpt returns a window of body centred on the first case-insensitive match
+// of the query (or the head of the body when nothing matches).
+pub fn excerpt(body: str, q: str, width: u64) -> str {
+    let clean = body.trim()
+    if clean.is_empty() {
+        return ""
+    }
+    let total = std.text.char_count(clean)
+    let lq = std.text.lower(q)
+    let lb = std.text.lower(clean)
+    let idx = try { std.text.find(lb, lq)? } catch { std.NotFound { .. } => 0xFFFF_FFFF_FFFF_FFFF }
+    if idx == 0xFFFF_FFFF_FFFF_FFFF || lq.is_empty() {
+        if total <= width {
+            return clean.clone()
+        }
+        let cut = clean.floor_char_boundary(width)
+        let head = clean[0..cut].clone()
+        return "${head} …"
+    }
+    let rune_idx = std.text.char_count(lb[0..idx].clone())
+    let start = if rune_idx > width / 3 { rune_idx - width / 3 } else { 0 }
+    let end = start + width
+    if end > total {
+        end = total
+        start = if end > width { end - width } else { 0 }
+    }
+    let bstart = clean.floor_char_boundary(start)
+    let bend = clean.floor_char_boundary(end)
+    let out = clean[bstart..bend].clone()
+    if bstart > 0 {
+        return "…${out}"
+    }
+    if bend < clean.len() {
+        return "${out} …"
+    }
+    out
+}
+
+pub fn match_query(q: str) -> str {
+    let quoted = Vec.new<str>()
+    for t in q.split(" ") {
+        let tt = t.trim()
+        if tt.is_empty() {
+            continue
+        }
+        quoted.push("\"${std.text.replace(tt, "\"", "\"\"")}\"")
+    }
+    std.text.join(quoted, " ")
+}
+
+fn score(hit: SearchHit, q: str) -> u64 {
+    let lq = std.text.lower(q)
+    let lt = std.text.lower(hit.title)
+    let lb = std.text.lower(hit.body)
+    let s = 0u64
+    if lt.contains(lq) {
+        s += 1000
+    }
+    if lb.contains(lq) {
+        s += 100
+    }
+    s + std.text.char_count(hit.body)
+}
+
+// search_wiki scans every page for a case-insensitive substring match and
+// returns up to `limit` hits, newest and title-matching pages first.
+pub fn search_wiki(query: str, limit: u64) -> Vec<SearchHit> needs { std.sys.Env, std.sys.Fs } {
+    let q = query.trim()
+    let out = Vec.new<SearchHit>()
+    if q.is_empty() {
+        return out
+    }
+    let lim = if limit < 1 { 10 } else { limit }
+    let hits = Vec.new<SearchHit>()
+    for p in list_pages() {
+        let lt = std.text.lower(p.title)
+        let lb = std.text.lower(p.body)
+        let lq = std.text.lower(q)
+        let tag_match = p.tags.contains(q)
+        if !lt.contains(lq) && !lb.contains(lq) && !tag_match {
+            continue
+        }
+        hits.push(SearchHit {
+            slug: p.slug.clone(), title: p.title.clone(), tags: p.tags.clone(),
+            body: p.body.clone(), excerpt: excerpt(p.body, q, 240),
+            updated_at: p.updated_at.clone(),
+        })
+    }
+    hits.sort_by({ (a: SearchHit, b: SearchHit) -> std.Ordering =>
+        let sa = score(a, q)
+        let sb = score(b, q)
+        if sa > sb { .Less } else if sa < sb { .Greater } else { b.updated_at.cmp(a.updated_at) }
+    })
+    let n = if hits.len() > lim { lim } else { hits.len() }
+    for i in 0..n {
+        out.push(hits[i].clone())
+    }
+    out
+}
+
+// --- brief ---
+
+@derive(std.Json, Eq, Show)
+pub struct PageBrief {
+    title: str,
+    slug: str,
+    tags: Vec<str>,
+    updated_at: str,
+    updated_by: str,
+    preview: str,
+}
+
+// brief_preview flattens a preview to one line of at most width runes.
+pub fn brief_preview(s: str, width: u64) -> str {
+    let clean = ""
+    let first = true
+    for part in s.split(" ") {
+        let t = part.trim()
+        if t.is_empty() {
+            continue
+        }
+        if !first {
+            clean.push(" ")
+        }
+        first = false
+        clean.push(t)
+    }
+    let clean = clean.trim()
+    if clean.starts_with("## Facts") {
+        clean = clean[9..].clone()
+    }
+    clean = clean.trim()
+    if clean.starts_with("-") {
+        clean = clean[1..].clone()
+    }
+    clean = clean.trim()
+    if clean.is_empty() {
+        return ""
+    }
+    let total = std.text.char_count(clean)
+    if total > width {
+        let cut = clean.floor_char_boundary(width)
+        let head = clean[0..cut].clone()
+        return "${std.text.trim_end(head)}…"
+    }
+    clean
+}
+
+// brief_date trims a timestamp to its date, tolerating unknown layouts.
+pub fn brief_date(ts: str) -> str {
+    if ts.is_empty() {
+        return ""
+    }
+    let parsed = try { std.time.parse_rfc3339(ts)? } catch { std.Malformed { .. } => std.time.Timestamp { ns: 0 } }
+    if parsed.ns != 0 {
+        let s = std.time.format_rfc3339(parsed)
+        return s[0..10].clone()
+    }
+    if ts.len() >= 10 {
+        return ts[0..10].clone()
+    }
+    ts.clone()
+}
+
+// brief_line renders one brief row as a single compact line (format=text).
+pub fn brief_line(p: PageBrief) -> str {
+    let b = "- "
+    b.push(p.slug)
+    let t = p.title.trim()
+    if !t.is_empty() && t.lower() != p.slug.lower() {
+        b.push(" — ")
+        b.push(t)
+    }
+    if !p.tags.is_empty() {
+        b.push(" [")
+        b.push(std.text.join(p.tags, ","))
+        b.push("]")
+    }
+    let d = brief_date(p.updated_at)
+    if !d.is_empty() {
+        b.push(" · ")
+        b.push(d)
+    }
+    let pv = brief_preview(p.preview, 120)
+    if !pv.is_empty() {
+        b.push(" · ")
+        b.push(pv)
+    }
+    b
+}
+
+// search_line renders one search hit as a single compact line (format=text).
+pub fn search_line(h: SearchHit) -> str {
+    let b = "- "
+    b.push(h.slug)
+    let t = h.title.trim()
+    if !t.is_empty() && t.lower() != h.slug.lower() {
+        b.push(" — ")
+        b.push(t)
+    }
+    if !h.tags.is_empty() {
+        b.push(" [")
+        b.push(std.text.join(h.tags, ","))
+        b.push("]")
+    }
+    let pv = brief_preview(h.excerpt, 160)
+    if !pv.is_empty() {
+        b.push(" · ")
+        b.push(pv)
+    }
+    b
+}

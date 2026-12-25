@@ -1,0 +1,55 @@
+namespace mem
+
+test "wiki slugify" {
+    assert slugify("Hello World") == "Hello-World"
+    assert slugify("  padded  name ") == "padded-name"
+    assert slugify("bad/slash:name") == "badslashname"
+    assert slugify("") == "page"
+    assert slugify("ตัวอย่าง หน้า") == "ตัวอย่าง-หน้า"
+}
+
+test "wiki safe slug" {
+    assert safe_slug("").is_none()
+    assert safe_slug("..").is_none()
+    assert safe_slug("../x").is_none()
+    assert safe_slug("a/b").is_none()
+    assert safe_slug(".hidden").is_none()
+    assert safe_slug("ok-page") is .Some
+}
+
+test "wiki render parse roundtrip" {
+    let p = Page {
+        slug: "billing", title: "Billing", tags: ["ops", "money"],
+        body: "## Facts\n- invoice sent monthly\n",
+        created_at: "2026-11-14T00:00:00Z", updated_at: "2026-11-14T00:00:00Z", updated_by: "agent",
+    }
+    let rendered = render_page(p)
+    let back = parse_page_file("billing", rendered)
+    assert back.title == "Billing"
+    assert back.tags.len() == 2
+    assert back.tags[0] == "ops"
+    assert back.body.contains("invoice sent monthly")
+}
+
+test "wiki parse malformed page" {
+    let p = parse_page_file("notes", "just some text\n")
+    assert p.title == "notes"
+    assert p.body == "just some text\n"
+}
+
+test "wiki page roundtrip on memfs" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("/w")?
+        // simulate via env is not possible in provide; use direct helpers
+        let p = Page {
+            slug: "billing", title: "Billing", tags: ["ops"], body: "## Facts\n- one\n",
+            created_at: "", updated_at: "", updated_by: "agent",
+        }
+        let rendered = render_page(p)
+        std.sys.Fs.write_atomic("/w/billing.md", std.bytes.of_str(rendered))?
+        let raw = std.sys.Fs.read_text("/w/billing.md")?
+        let back = parse_page_file("billing", raw)
+        assert back.title == "Billing"
+        assert back.tags[0] == "ops"
+    }
+}

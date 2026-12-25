@@ -1,0 +1,12 @@
+[Unit]
+Description=mem — nightly wiki organizer
+After=memory.service
+
+[Service]
+Type=oneshot
+User=admin
+WorkingDirectory=/home/admin/projects/mem
+EnvironmentFile=/etc/mem/mem.env
+ExecStart=/usr/local/bin/mem organize
+NoNewPrivileges=true
+PrivateTmp=true

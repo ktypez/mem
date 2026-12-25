@@ -1,0 +1,374 @@
+namespace mem
+
+// Page is one wiki page. Pages are markdown files on disk; the search index
+// is derived state that can always be rebuilt from the files.
+@derive(std.Json, Eq, Show)
+pub struct Page {
+    slug: str,
+    title: str,
+    tags: Vec<str>,
+    body: str,
+    created_at: str,
+    updated_at: str,
+    updated_by: str,
+}
+
+pub const facts_heading: str = "## Facts"
+
+fn empty_page() -> Page {
+    Page { slug: "", title: "", tags: Vec.new<str>(), body: "", created_at: "", updated_at: "", updated_by: "" }
+}
+
+pub fn wiki_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("MEM_WIKI_DIR") is .Some(d) {
+        let t = d.trim()
+        if !t.is_empty() {
+            return t.clone()
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        return std.path.join(h.clone(), "mem-wiki")
+    }
+    "mem-wiki"
+}
+
+fn is_dash(b: u8) -> bool { b == 45u8 }
+
+// slugify turns a page title into a filesystem-safe slug. Unicode letters and
+// digits are kept, so Thai and other non-ASCII titles survive intact.
+pub fn slugify(title: str) -> str {
+    let kept = ""
+    for c in std.text.chars(title.trim()) {
+        let ok = regex.ucd.is_word(c) || c == 45u32 || c == 32u32
+        if ok {
+            std.text.push_char(mut kept, c)
+        }
+    }
+    // collapse [- ]+ into a single dash, dropping leading dashes
+    let collapsed = ""
+    let pending = false
+    for c in std.text.chars(kept) {
+        let is_sep = c == 45u32 || c == 32u32
+        if is_sep {
+            pending = true
+        } else {
+            if pending && !collapsed.is_empty() {
+                collapsed.push("-")
+            }
+            pending = false
+            std.text.push_char(mut collapsed, c)
+        }
+    }
+    let t = std.text.trim_bytes(collapsed, { b: u8 => is_dash(b) })
+    if t.is_empty() {
+        return "page"
+    }
+    // Keep byte length bounded for filesystem limits without cutting a rune.
+    let out = ""
+    let n = 0u64
+    for c in std.text.chars(t) {
+        if n >= 80 {
+            break
+        }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    std.text.trim_bytes(out, { b: u8 => is_dash(b) })
+}
+
+// safe_slug rejects anything that could escape the wiki directory.
+pub fn safe_slug(slug: str) -> Option<str> {
+    let s = slug.trim()
+    if s.is_empty() || s == "." || s == ".." || s.starts_with(".") || s.contains("..")
+        || s.contains("/") || s.contains("\\") {
+        return .None
+    }
+    .Some(s.clone())
+}
+
+pub fn render_page(p: Page) -> str {
+    let b = "---\n"
+    b.push("title: ")
+    b.push(p.title)
+    b.push("\ntags: [")
+    b.push(std.text.join(p.tags, ", "))
+    b.push("]\ncreated: ")
+    b.push(p.created_at)
+    b.push("\nupdated: ")
+    b.push(p.updated_at)
+    b.push("\nupdated_by: ")
+    b.push(p.updated_by)
+    b.push("\n---\n\n")
+    b.push(p.body)
+    if !b.ends_with("\n") {
+        b.push("\n")
+    }
+    b
+}
+
+// parse_page_file reads a page file into a Page. Files with a malformed or
+// missing header still load: the file stem becomes the title and the whole
+// content becomes the body.
+pub fn parse_page_file(slug: str, content: str) -> Page {
+    let p = Page {
+        slug: slug.clone(), title: slug.clone(), tags: Vec.new<str>(), body: "",
+        created_at: "", updated_at: "", updated_by: "",
+    }
+    if content.starts_with("---\n") {
+        let rest = content[4..]
+        let end = try { std.text.find(rest, "\n---\n")? } catch { std.NotFound { .. } => 0xFFFF_FFFF_FFFF_FFFF }
+        if end != 0xFFFF_FFFF_FFFF_FFFF {
+            let header = rest[0..end].clone()
+            p.body = rest[end + 5..].clone()
+            for line in header.split("\n") {
+                let colon = try { std.text.find(line, ":")? } catch { std.NotFound { .. } => 0xFFFF_FFFF_FFFF_FFFF }
+                if colon == 0xFFFF_FFFF_FFFF_FFFF {
+                    continue
+                }
+                let key = line[0..colon].trim()
+                let val = line[colon + 1..].trim()
+                if key == "title" {
+                    if !val.is_empty() {
+                        p.title = val.clone()
+                    }
+                } else if key == "tags" {
+                    let inner = val
+                    if inner.starts_with("[") {
+                        inner = inner[1..].clone()
+                    }
+                    if inner.ends_with("]") {
+                        inner = inner[..inner.len() - 1].clone()
+                    }
+                    for t in inner.split(",") {
+                        let tt = t.trim()
+                        if !tt.is_empty() {
+                            p.tags.push(tt.clone())
+                        }
+                    }
+                } else if key == "created" {
+                    p.created_at = val.clone()
+                } else if key == "updated" {
+                    p.updated_at = val.clone()
+                } else if key == "updated_by" {
+                    p.updated_by = val.clone()
+                }
+            }
+            return p
+        }
+    }
+    p.body = content.clone()
+    p
+}
+
+fn page_file(slug: str) -> str needs { std.sys.Env } {
+    std.path.join(wiki_dir(), "${slug}.md")
+}
+
+fn now_rfc3339() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.sys.Clock.wall())
+}
+
+fn today() -> str needs { std.sys.Clock } {
+    let t = std.time.format_rfc3339(std.sys.Clock.wall())
+    t[0..10].clone()
+}
+
+// load_page reads one page from disk.
+pub fn load_page(slug: str) -> Option<Page> needs { std.sys.Env, std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(page_file(slug)) ?? return .None
+    let p = parse_page_file(slug, raw)
+    p.slug = slug.clone()
+    .Some(p)
+}
+
+// save_page writes a page atomically (tmp file + rename).
+fn save_page_unlocked(mut p: Page) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    p.updated_at = now_rfc3339()
+    let final = page_file(p.slug)
+    std.sys.Fs.make_dir_all(wiki_dir())?
+    std.sys.Fs.write_atomic(final, std.bytes.of_str(render_page(p)))?
+    true
+}
+
+pub fn save_page(p: Page) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let dir = wiki_dir()
+    let ok = try {
+        std.sys.Fs.make_dir_all(dir)?
+        let p2 = p.clone()
+        std.sys.Fs.with_lock("${dir}.lock", .Exclusive, { =>
+            save_page_unlocked(mut p2)?
+            ()
+        })?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+// upsert_page creates or updates a page by slug.
+pub fn upsert_page(slug: str, title: str, body: str, tags: Vec<str>, by: str) -> Option<Page> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let clean = safe_slug(slug) ?? return .None
+    let dir = wiki_dir()
+    let now = now_rfc3339()
+    let created = load_page(clean) is .None
+    let p = if created {
+        let t = Vec.new<str>()
+        t.push("memory")
+        Page {
+            slug: clean.clone(),
+            title: if title.trim().is_empty() { clean.clone() } else { title.clone() },
+            tags: if tags.is_empty() { t } else { tags.clone() },
+            body: body.clone(), created_at: now.clone(), updated_at: now.clone(), updated_by: by.clone(),
+        }
+    } else {
+        load_page(clean) ?? empty_page()
+    }
+    if p.created_at.is_empty() {
+        p.created_at = now.clone()
+    }
+    if !title.is_empty() {
+        p.title = title.clone()
+    }
+    if !body.is_empty() {
+        p.body = body.clone()
+    }
+    if !tags.is_empty() {
+        p.tags = tags.clone()
+    }
+    if !by.is_empty() {
+        p.updated_by = by.clone()
+    }
+    if p.body.trim().is_empty() {
+        p.body = "${facts_heading}\n"
+    }
+    let ok = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.with_lock("${dir}.lock", .Exclusive, { =>
+            save_page_unlocked(mut p)?
+            ()
+        })?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        return .None
+    }
+    .Some(p)
+}
+
+// slug_for_title finds an existing page whose frontmatter title matches, or
+// derives a fresh unique slug for a new one.
+pub fn slug_for_title(title: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let dir = wiki_dir()
+    let entries = std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>()
+    for e in entries {
+        if e.kind == .File && e.name.ends_with(".md") {
+            let slug = e.name[..e.name.len() - 3].clone()
+            let raw = std.sys.Fs.read_text(std.path.join(dir, e.name)) ?? ""
+            let p = parse_page_file(slug, raw)
+            if p.title.lower() == title.lower() {
+                return p.slug
+            }
+        }
+    }
+    let base = slugify(title)
+    let slug = base.clone()
+    let i = 2u64
+    while std.sys.Fs.exists(page_file(slug)) ?? false {
+        slug = "${base}-${i}"
+        i += 1
+    }
+    slug
+}
+
+// append_fact writes one fact line into the page for its topic (falling back
+// to subject, then a shared inbox page). Duplicate facts update the page
+// instead of piling up copies.
+pub fn append_fact(topic: str, subject: str, body: str, source: str) -> (Page, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let body = body.trim()
+    if body.is_empty() {
+        return (empty_page(), false)
+    }
+    let title = topic.trim()
+    if title.is_empty() {
+        title = subject.trim()
+    }
+    if title.is_empty() {
+        title = "Inbox"
+    }
+    let slug = slug_for_title(title)
+    let now = now_rfc3339()
+    let created = load_page(slug) is .None
+    let p = load_page(slug) ?? Page {
+        slug: slug.clone(), title: title.clone(),
+        tags: { let t = Vec.new<str>(); t.push("memory"); t },
+        body: "${facts_heading}\n", created_at: now.clone(), updated_at: now.clone(), updated_by: "",
+    }
+    let src = if source.is_empty() { "agent".clone() } else { source.clone() }
+    let line = "- ${body} — ${src}, ${today()}"
+    let dir = wiki_dir()
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    if p.body.contains(body) {
+        p.updated_by = src.clone()
+        let _ = try {
+            std.sys.Fs.with_lock("${dir}.lock", .Exclusive, { =>
+                save_page_unlocked(mut p)?
+                ()
+            })?
+        } catch { std.sys.IoError { .. } => () }
+        return (p, false)
+    }
+    if !p.body.contains(facts_heading) {
+        if !p.body.ends_with("\n") {
+            p.body.push("\n")
+        }
+        p.body.push("\n${facts_heading}\n")
+    }
+    p.body.push(line)
+    p.body.push("\n")
+    p.updated_by = src.clone()
+    let _ = try {
+        std.sys.Fs.with_lock("${dir}.lock", .Exclusive, { =>
+            save_page_unlocked(mut p)?
+            ()
+        })?
+    } catch { std.sys.IoError { .. } => () }
+    (p, created)
+}
+
+// list_pages returns every page, newest first.
+pub fn list_pages() -> Vec<Page> needs { std.sys.Env, std.sys.Fs } {
+    let out = Vec.new<Page>()
+    let entries = std.sys.Fs.list(wiki_dir()) ?? Vec.new<std.sys.DirEntry>()
+    for e in entries {
+        if e.kind != .File || !e.name.ends_with(".md") {
+            continue
+        }
+        let slug = e.name[..e.name.len() - 3].clone()
+        let raw = std.sys.Fs.read_text(std.path.join(wiki_dir(), e.name)) ?? continue
+        let p = parse_page_file(slug, raw)
+        out.push(p)
+    }
+    out.sort_by({ (a: Page, b: Page) -> std.Ordering => b.updated_at.cmp(a.updated_at) })
+    out
+}
+
+// delete_page moves a page into trash/ instead of erasing it.
+pub fn delete_page(slug: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let clean = safe_slug(slug) ?? return .None
+    let src = page_file(clean)
+    if !(std.sys.Fs.exists(src) ?? false) {
+        return .None
+    }
+    let trash = std.path.join(wiki_dir(), "trash")
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let compact = std.text.replace(std.text.replace(stamp, ":", ""), "-", "")
+    let dst = std.path.join(trash, "${clean}.${compact[0..15]}.md")
+    let ok = try {
+        std.sys.Fs.make_dir_all(trash)?
+        std.sys.Fs.rename(src, dst)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        return .None
+    }
+    .Some(dst)
+}

@@ -6,4 +6,4 @@ Type=oneshot
 # Writes the managed <!-- mem-index --> block inside ~/AGENTS.md so agent
 # runtimes without a memory hook (opencode, pi, pi-bolt) see what the store
 # holds. A failed fetch leaves the file untouched.
-ExecStart=%h/.local/bin/mem-agents-index.py --limit 10
+ExecStart=%h/.local/bin/vaultctl exec MEM_API_TOKEN --env MEM_API_TOKEN -- /usr/local/bin/mem-index --limit 10

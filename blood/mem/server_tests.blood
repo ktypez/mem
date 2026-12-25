@@ -1,0 +1,81 @@
+namespace mem
+
+fn resp_text(r: http.Response) -> str {
+    match r.body {
+        .Text(t) => t.clone(),
+        .Bytes(b) => std.text.from_utf8_slice(b) ?? "",
+        _ => "",
+    }
+}
+
+test "server health and stats" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let r = http.call(.Get, "/health")
+        assert r.status == 200
+        assert resp_text(r).contains("\"status\":\"ok\"")
+        let s = http.call(.Get, "/v1/memory/stats?format=text")
+        assert s.status == 200
+        assert resp_text(s).starts_with("mem stats: 0 pages")
+    }
+}
+
+test "server wiki page create and read" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let created = http.call(.Post, "/v1/wiki/pages", "", "{\"slug\":\"billing\",\"title\":\"Billing\",\"body\":\"## Facts\\n- invoice sent monthly\\n\",\"tags\":[\"ops\"]}")
+        assert created.status == 201
+        assert resp_text(created).contains("\"slug\":\"billing\"")
+        let page = http.call(.Get, "/v1/wiki/pages/billing")
+        assert page.status == 200
+        assert resp_text(page).contains("\"title\":\"Billing\"")
+        let text = http.call(.Get, "/v1/wiki/pages/billing?format=text")
+        assert text.status == 200
+        assert resp_text(text).starts_with("# Billing")
+        assert resp_text(text).contains("invoice sent monthly")
+        assert resp_text(text).contains("tags: ops")
+    }
+}
+
+test "server brief text" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let _ = http.call(.Post, "/v1/wiki/pages", "", "{\"slug\":\"billing\",\"title\":\"Billing\",\"body\":\"## Facts\\n- invoice sent monthly\\n\",\"tags\":[\"ops\"]}")
+        let r = http.call(.Get, "/v1/memory/brief?format=text&limit=5")
+        assert r.status == 200
+        assert resp_text(r).contains("mem index: 1 of 1 pages")
+        assert resp_text(r).contains("- billing")
+        assert resp_text(r).contains("[ops]")
+        assert !resp_text(r).contains("## Facts")
+    }
+}
+
+test "server search thai" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let _ = http.call(.Post, "/v1/wiki/pages", "", "{\"slug\":\"thai\",\"title\":\"ไทย\",\"body\":\"- ข้อความภาษาไทยสำหรับค้นหา\"}")
+        let r = http.call(.Get, "/v1/memory/search?q=%E0%B8%A0%E0%B8%B2%E0%B8%A9%E0%B8%B2%E0%B9%84%E0%B8%97%E0%B8%A2&format=text")
+        assert r.status == 200
+        assert resp_text(r).contains("hit(s)")
+        let j = http.call(.Get, "/v1/memory/search?q=%E0%B8%A0%E0%B8%B2%E0%B8%A9%E0%B8%B2%E0%B9%84%E0%B8%97%E0%B8%A2")
+        assert j.status == 200
+        assert resp_text(j).contains("\"page\":\"thai\"")
+    }
+}
+
+test "server node append dedupe" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let a = http.call(.Post, "/v1/memory/nodes", "", "{\"topic\":\"Ops\",\"body\":\"deploy done\"}")
+        assert a.status == 201
+        let b = http.call(.Post, "/v1/memory/nodes", "", "{\"topic\":\"Ops\",\"body\":\"deploy done\"}")
+        assert b.status == 201
+        assert resp_text(b).contains("\"created\":false")
+    }
+}
+
+test "server wiki delete trashes" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, MemApp, http.Call.Loopback } {
+        let _ = http.call(.Post, "/v1/wiki/pages", "", "{\"slug\":\"temp\",\"title\":\"Temp\",\"body\":\"bye\"}")
+        let d = http.call(.Delete, "/v1/wiki/pages/temp")
+        assert d.status == 200
+        assert resp_text(d).contains("\"status\":\"trashed\"")
+        let gone = http.call(.Get, "/v1/wiki/pages/temp")
+        assert gone.status == 404
+    }
+}

@@ -1,0 +1,327 @@
+namespace mem_mcp
+
+// Minimal stdio MCP server that fronts the local mem wiki service.
+// Reads the service token from the environment or ~/.hermes/.env, calls the
+// mem HTTP API, and triggers mem-git-sync in the background (best effort).
+
+pub const default_base: str = "http://127.0.0.1:3200"
+
+pub const tools_json: str = r#"[{"name": "memory_brief", "description": "Cheap index of what this memory store already knows: one line per page (slug, tags, updated date, first fact). Call it once at the start of a session, then open only the pages a task needs with memory_page. Do not call it after every turn.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 10}}}},{"name": "memory_search", "description": "Full-text search across all memory pages (substring/trigram, works for Thai). Returns one compact line per hit (slug, tags, matching text) — open a hit with memory_page. Use it before answering questions about this host, the user or their projects, after memory_brief or instead of it when the query is specific.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}, "required": ["query"]}},{"name": "memory_page", "description": "Read one memory page in full by its slug (from memory_brief or memory_search).", "inputSchema": {"type": "object", "properties": {"slug": {"type": "string"}}, "required": ["slug"]}},{"name": "memory_add", "description": "Append one durable fact to the page for its topic (page = slug, created on first use). Active immediately; recorded with the caller as provenance. Use for facts worth remembering in future sessions, not for narration. Never store secrets or tokens.", "inputSchema": {"type": "object", "properties": {"body": {"type": "string", "description": "The fact, one line."}, "page": {"type": "string", "description": "Slug of the page to append to (default: Inbox)."}}, "required": ["body"]}},{"name": "memory_extract", "description": "Extract durable facts from a block of text (a turn, a log, notes) and file them.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},{"name": "memory_context", "description": "Relevant memory context for a query, ready to paste into the conversation.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "default": 5}}, "required": ["query"]}},{"name": "memory_stats", "description": "Page counts and service health.", "inputSchema": {"type": "object", "properties": {}}}]"#
+
+// --- config ---
+
+fn base_url() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("MEM_SERVICE_URL") is .Some(v) {
+        let t = v.trim()
+        if !t.is_empty() { return t.clone() }
+    }
+    default_base.clone()
+}
+
+fn strip_quotes(s: str) -> str {
+    let t = s.clone()
+    if t.starts_with("\"") && t.len() >= 2 && t.ends_with("\"") {
+        t = t[1..t.len() - 1].clone()
+    }
+    if t.starts_with("'") && t.len() >= 2 && t.ends_with("'") {
+        t = t[1..t.len() - 1].clone()
+    }
+    t.clone()
+}
+
+fn env_token() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("MEM_API_TOKEN") is .Some(v) {
+        let t = v.trim()
+        if !t.is_empty() { return t.clone() }
+    }
+    if std.sys.Env.var("HERMES_MEMORY_SERVICE_TOKEN") is .Some(v) {
+        let t = v.trim()
+        if !t.is_empty() { return t.clone() }
+    }
+    ""
+}
+
+fn file_token() -> str needs { std.sys.Env, std.sys.Fs } {
+    let paths = Vec.new<str>()
+    if std.sys.Env.var("HOME") is .Some(h) {
+        paths.push(std.path.join(h.clone(), ".hermes/.env"))
+    }
+    paths.push("/etc/mem/mem.env".clone())
+    for p in paths {
+        let raw = try { std.sys.Fs.read_text(p)? } catch { _ => "" }
+        for line in raw.split("\n") {
+            let t = line.trim()
+            if t.is_empty() || t.starts_with("#") { continue }
+            let colon = try { std.text.find(t, "=")? } catch { _ => continue }
+            let k = t[0..colon].trim()
+            if k == "MEM_API_TOKEN" || k == "HERMES_MEMORY_SERVICE_TOKEN" {
+                let v = strip_quotes(t[colon + 1..].trim())
+                if !v.is_empty() { return v }
+            }
+        }
+    }
+    ""
+}
+
+fn service_token() -> str needs { std.sys.Env, std.sys.Fs } {
+    let t = env_token()
+    if !t.is_empty() { return t }
+    file_token()
+}
+
+// --- source detection (provenance only) ---
+
+fn read_comm(pid: u64) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text("/proc/${pid}/comm")?.trim() } catch { _ => "" }
+}
+
+fn read_cmdline(pid: u64) -> str needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("/proc/${pid}/cmdline")? } catch { _ => "" }
+    raw
+}
+
+fn parent_of(pid: u64) -> Option<u64> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("/proc/${pid}/stat")? } catch { _ => return .None }
+    let close = try { std.text.rfind(raw, ")")? } catch { _ => return .None }
+    let rest = raw[close + 1..].trim()
+    let parts = rest.split(" ")
+    if parts.len() < 2 { return .None }
+    let pp = try { std.num.parse_u64(parts[1].trim())? } catch { _ => return .None }
+    .Some(pp)
+}
+
+fn detect_source() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("MEM_SOURCE") is .Some(v) {
+        let t = v.trim()
+        if !t.is_empty() { return t.clone() }
+    }
+    let hints = ["pi-bolt", "opencode", "codex", "claude", "gemini", "hermes", "pi"]
+    let pid = std.sys.Process.pid().to_u64()
+    let cur = pid
+    for _ in 0..3 {
+        let ppid = parent_of(cur) ?? break
+        let comm = read_comm(ppid)
+        let cmdline = read_cmdline(ppid).lower()
+        let blob = "${comm.lower()} ${cmdline}"
+        for hint in hints {
+            if comm == hint || comm.starts_with(hint) || blob.contains("/${hint}") || blob.contains(" ${hint} ") {
+                return if hint == "pi" { "pi".clone() } else { hint.clone() }
+            }
+        }
+        cur = ppid
+    }
+    "agent"
+}
+
+// --- git sync (best effort, never blocks a tool call) ---
+
+fn trigger_sync(source: str) -> () needs { std.sys.Env, std.sys.Process } {
+    let off = std.sys.Env.var("MEM_GIT_SYNC") ?? ""
+    if off.trim() == "0" { return }
+    let env_entries = Vec.new<str>()
+    let xdg = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if xdg.trim().is_empty() {
+        env_entries.push("XDG_RUNTIME_DIR=/run/user/1000")
+    }
+    let cmd = std.sys.Command {
+        program: "systemctl",
+        args: ["--user", "start", "--no-block", "mem-git-sync.service"],
+        cwd: "",
+        env: if env_entries.is_empty() { .None } else { .Some(env_entries) },
+        stdout: .Null,
+        stderr: .Null,
+        timeout_ns: 10_000_000_000u64,
+    }
+    let _ = try { std.sys.Process.run(cmd)? } catch { _ => std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "" } }
+}
+
+// --- HTTP call to the mem service ---
+
+@derive(std.Json)
+pub struct ToolResult {
+    text: str,
+    is_json: bool,
+}
+
+fn call_service(method: str, path: str, body: str, raw_text: bool) -> (str, bool) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let url = "${base_url()}${path}"
+    let req = if method == "GET" {
+        http.ClientRequest.get(url)
+    } else {
+        http.ClientRequest.post(url)
+    }
+    let headers = http.ClientHeaders.new()
+    let _ = try { headers.append("X-Mem-Source", detect_source())? } catch { _ => () }
+    let _ = try { headers.append("Accept", "text/plain, application/json")? } catch { _ => () }
+    let token = service_token()
+    if !token.is_empty() {
+        let _ = try { headers.append("Authorization", "Bearer ${token}")? } catch { _ => () }
+    }
+    req.headers = headers
+    let req = if body.is_empty() { req } else { req.with_json_body(body) }
+    let resp = try { http.Client.execute(req)? } catch { _ => return ("ERROR: request failed".clone(), false) }
+    let text = try { resp.text()? } catch { _ => "" }
+    if resp.status >= 400 {
+        let snippet = if text.len() > 300 { text[0..text.floor_char_boundary(300)].clone() } else { text.clone() }
+        if raw_text {
+            return ("HTTP ${resp.status}: ${snippet}".clone(), false)
+        }
+        return ("{\"error\":\"HTTP ${resp.status}: ${json_escape(snippet)}\"}".clone(), true)
+    }
+    if raw_text {
+        return (text, false)
+    }
+    (text, true)
+}
+
+fn json_escape(s: str) -> str {
+    let out = ""
+    for c in std.text.chars(s) {
+        let cs = c.to_u64()
+        if c == 34u32 { out.push("\\\"") }
+        else if c == 92u32 { out.push("\\\\") }
+        else if c == 10u32 { out.push("\\n") }
+        else if c == 13u32 { out.push("\\r") }
+        else if c == 9u32 { out.push("\\t") }
+        else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+fn json_str(v: std.json.Value, key: str) -> str {
+    let f = std.json.Value.get(v, key) ?? std.json.Value.Null
+    match f {
+        .Str { value } => value.clone()
+        _ => ""
+    }
+}
+
+fn json_u64(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    let f = std.json.Value.get(v, key) ?? std.json.Value.Null
+    match f {
+        .Number { value } => std.num.parse_u64(value.text) ?? fallback
+        .Str { value } => std.num.parse_u64(value.trim()) ?? fallback
+        _ => fallback
+    }
+}
+
+fn dispatch(name: str, args: std.json.Value) -> (str, bool) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if name == "memory_brief" {
+        let limit = json_u64(args, "limit", 10u64)
+        return call_service("GET", "/v1/memory/brief?format=text&limit=${limit}", "", true)
+    }
+    if name == "memory_search" {
+        let query = json_str(args, "query")
+        let limit = json_u64(args, "limit", 10u64)
+        let encoded = ""
+        std.url.encode_component(mut encoded, query)
+        return call_service("GET", "/v1/memory/search?q=${encoded}&limit=${limit}&format=text", "", true)
+    }
+    if name == "memory_page" {
+        let slug = json_str(args, "slug")
+        let encoded = ""
+        std.url.encode_component(mut encoded, slug)
+        return call_service("GET", "/v1/wiki/pages/${encoded}?format=text", "", true)
+    }
+    if name == "memory_add" {
+        let text = json_str(args, "body")
+        let page = json_str(args, "page")
+        if page.is_empty() { page = json_str(args, "topic") }
+        if page.is_empty() { page = "Inbox".clone() }
+        let source = detect_source()
+        let payload = "{\"body\":\"${json_escape(text)}\",\"topic\":\"${json_escape(page)}\",\"source\":\"${json_escape(source)}\"}"
+        return call_service("POST", "/v1/memory/nodes", payload, false)
+    }
+    if name == "memory_extract" {
+        let text = json_str(args, "text")
+        let source = detect_source()
+        let payload = "{\"text\":\"${json_escape(text)}\",\"source\":\"${json_escape(source)}\"}"
+        return call_service("POST", "/v1/memory/extract", payload, false)
+    }
+    if name == "memory_context" {
+        let query = json_str(args, "query")
+        let limit = json_u64(args, "limit", 5u64)
+        let payload = "{\"query\":\"${json_escape(query)}\",\"limit\":${limit}}"
+        return call_service("POST", "/v1/memory/context", payload, false)
+    }
+    if name == "memory_stats" {
+        return call_service("GET", "/v1/memory/stats?format=text", "", true)
+    }
+    ("{\"error\":\"unknown tool: ${json_escape(name)}\"}".clone(), true)
+}
+
+// --- JSON-RPC line loop ---
+
+fn resp_ok(id_json: str, result_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_json},\"result\":${result_json}}"
+}
+
+fn resp_error(id_json: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_json},\"error\":{\"code\":${code},\"message\":\"${json_escape(message)}\"}}"
+}
+
+pub fn run_bridge() -> () needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, http.Client } fails { std.sys.IoError } {
+    let reader = std.io.StdinLineReader.new(std.io.Options.default())
+    let writer = std.io.StdoutWriter.new()
+    let started = false
+    loop {
+        let got = try { reader.next_line()? } catch { _ => .None }
+        if got is .None { break }
+        let line = (got ?? "").trim()
+        if line.is_empty() { continue }
+        let req = std.json.decode_value_bytes(std.bytes.of_str(line), 64) ?? std.json.Value.Null
+        let id = std.json.Value.get(req, "id") ?? std.json.Value.Null
+        let id_json = std.json.encode(id)
+        let method = json_str(req, "method")
+        if method == "initialize" {
+            let result = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"mem-mcp\",\"version\":\"2.0.0\"}}"
+            writer.write_str(resp_ok(id_json, result))?
+            writer.write_str("\n")?
+            writer.flush()?
+            continue
+        }
+        if method.starts_with("notifications/") { continue }
+        if method == "ping" {
+            writer.write_str(resp_ok(id_json, "{}"))?
+            writer.write_str("\n")?
+            writer.flush()?
+            continue
+        }
+        if method == "tools/list" {
+            let result = "{\"tools\":${tools_json}}"
+            writer.write_str(resp_ok(id_json, result))?
+            writer.write_str("\n")?
+            writer.flush()?
+            continue
+        }
+        if method == "tools/call" {
+            let params = std.json.Value.get(req, "params") ?? std.json.Value.Null
+            let name = json_str(params, "name")
+            let args = std.json.Value.get(params, "arguments") ?? std.json.Value.Null
+            if !started {
+                trigger_sync(detect_source())
+                started = true
+            }
+            let (text, is_json) = dispatch(name, args)
+            let is_error = !is_json && text.starts_with("HTTP ") || !is_json && text.starts_with("ERROR:") || is_json && text.starts_with("{\"error\"")
+            let result = "{\"content\":[{\"type\":\"text\",\"text\":\"${json_escape(text)}\"}],\"isError\":${is_error}}"
+            if name == "memory_add" || name == "memory_extract" {
+                if !is_error { trigger_sync(detect_source()) }
+            }
+            writer.write_str(resp_ok(id_json, result))?
+            writer.write_str("\n")?
+            writer.flush()?
+            continue
+        }
+        writer.write_str(resp_error(id_json, -32601, "method not found: ${method}"))?
+        writer.write_str("\n")?
+        writer.flush()?
+    }
+    writer.finish()?
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        run_bridge()?
+    }
+}
