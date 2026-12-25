@@ -1,9 +1,9 @@
 # mem — Specification (v3, Blood implementation)
 
 Status: implemented and deployed on the lab host as of 2026-12-25.
-Source of truth: `blood/mem/wiki.blood`, `blood/mem/search.blood`,
-`blood/mem/server.blood`, `blood/mem/organize.blood`.
-Legacy Go implementation: repository root (`docs/LEGACY.md`).
+Source of truth: `mem/wiki.blood`, `mem/search.blood`, `mem/server.blood`,
+`mem/organize.blood`. Repository is Blood-only (Go/Python implementations removed
+2026-12-25, kept in git history).
 
 ## 1. Model
 
@@ -98,8 +98,7 @@ Aliases: `/api/nodes`, `/api/nodes/…`, `/api/brief`, `/api/inbox`.
 `/v1/wiki/pages/{slug}`.
 
 ### Web UI
-Not implemented in the Blood service. The legacy Go binary still serves the
-MCKY UI V6 page if run.
+Not implemented.
 
 ## 5. CLI
 
@@ -173,8 +172,6 @@ Limits (accepted trade-offs)
 
 ## 10. Legacy / rollback
 
-- The Go v2 implementation stays in the repo root (`*.go`) and can be built
-  with `go build`. It provides the FTS5 index, web UI, TUI and the full CLI
-  including `backup`/`restore`.
-- The pre-Blood release is preserved as `/usr/local/bin/mem` rollback copies in
-  the deployment history; `docs/LEGACY.md` describes how to switch back.
+- The Go v2 implementation was removed from the working tree (2026-12-25). It
+  is still available in git history (commit 90feb49 and earlier) if the FTS5
+  index, web UI, TUI or full CLI are ever needed again.

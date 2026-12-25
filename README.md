@@ -7,8 +7,8 @@ the writer recorded as provenance.
 
 The service and its tools are written in **[Blood](https://blood-lang.org)**, a
 memory-safe systems language with typed effects and no garbage collector. The
-legacy Go implementation is kept at the repository root for reference and
-rollback (see `docs/LEGACY.md`).
+repository is Blood-only: the earlier Go and Python implementations were removed
+in 2026-12-25 (history keeps them).
 
 ## Design
 
@@ -29,11 +29,11 @@ rollback (see `docs/LEGACY.md`).
 ## Layout
 
 ```
-blood/mem/        Blood service: wiki.blood, search.blood, server.blood, organize.blood
-blood/mem-mcp/    Blood stdio MCP bridge (main.blood)
-blood/mem-index/  Blood refresher for the ~/AGENTS.md mem-index block
-scripts/          legacy Python helpers (mem-mcp.py, mem-agents-index.py)
-*.go              legacy Go implementation (reference / rollback)
+workspace.blood   Blood workspace: members mem, mem-mcp, mem-index
+mem/              service: wiki.blood, search.blood, server.blood, organize.blood
+mem-mcp/          stdio MCP bridge (main.blood)
+mem-index/        refresher for the ~/AGENTS.md mem-index block
+docs/SPEC.md      behaviour spec
 ```
 
 ## API
@@ -72,7 +72,7 @@ GitLab mirror is the only backup path.
 
 ## MCP bridge
 
-`blood/mem-mcp` is the stdio MCP server for MCP-capable runtimes (DSH, OpenCode,
+`mem-mcp` is the stdio MCP server for MCP-capable runtimes (DSH, OpenCode,
 Gemini/Antigravity, pi-bolt). It speaks JSON-RPC 2.0 on stdin/stdout and exposes
 seven tools: `memory_brief`, `memory_search`, `memory_page`, `memory_add`,
 `memory_extract`, `memory_context`, `memory_stats`.
@@ -86,15 +86,15 @@ seven tools: `memory_brief`, `memory_search`, `memory_page`, `memory_add`,
   first tool call and after a successful `memory_add` / `memory_extract`
   (`MEM_GIT_SYNC=0` opts out).
 
-Run it through vaultctl like the old bridge:
+Run it through vaultctl:
 
 ```sh
 vaultctl exec MEM_API_TOKEN --env MEM_API_TOKEN -- /usr/local/bin/mem-mcp
 ```
 
-The `~/AGENTS.md` index block is refreshed by `blood/mem-index`
-(`/usr/local/bin/mem-index`), same output format and `<!-- mem-index:start -->`
-… `<!-- mem-index:end -->` markers as the old Python script.
+The `~/AGENTS.md` index block is refreshed by `mem-index`
+(`/usr/local/bin/mem-index`) using the `<!-- mem-index:start -->` …
+`<!-- mem-index:end -->` markers.
 
 ## CLI
 
@@ -103,9 +103,8 @@ mem server       # start the HTTP server
 mem organize     # dedupe fact lines, rotate trash, log the run
 ```
 
-The Go-only commands (`list`, `show`, `search`, `add`, `tui`, `backup`,
-`restore`, `reindex`, `import-legacy`) are not part of the Blood service; use
-the HTTP API or the legacy Go binary for those.
+There is no CLI `list`/`show`/`search`/`add` and no web UI or TUI; use the HTTP
+API or the MCP bridge instead.
 
 ## Configuration
 
@@ -124,19 +123,19 @@ Requires Blood 0.0.22+ and Clang 16+ for native builds.
 ```sh
 export PATH="$HOME/.blood/bin:$HOME/clang-local/bin:$PATH"
 export LD_LIBRARY_PATH="$HOME/clang-local/usr/lib/aarch64-linux-gnu:$HOME/clang-local/usr/lib"
-cd blood/mem && blood test && blood build --release   # -> ./mem
-cd ../mem-mcp && blood build --release                # -> ./mem_mcp
-cd ../mem-index && blood build --release              # -> ./mem_index
+blood test                                             # workspace: 21 tests
+(cd mem && blood build --release)                      # -> mem/mem
+(cd mem-mcp && blood build --release)                  # -> mem-mcp/mem_mcp
+(cd mem-index && blood build --release)                # -> mem-index/mem_index
 ```
 
 Deploy on the lab host:
 
 ```sh
-sudo install -m 0755 blood/mem/mem /usr/local/bin/mem
-sudo install -m 0755 blood/mem-mcp/mem_mcp /usr/local/bin/mem-mcp
-sudo install -m 0755 blood/mem-index/mem_index /usr/local/bin/mem-index
-sudo cp memory.service mem-organize.service mem-organize.timer /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl restart memory.service
+sudo install -m 0755 mem/mem /usr/local/bin/mem
+sudo install -m 0755 mem-mcp/mem_mcp /usr/local/bin/mem-mcp
+sudo install -m 0755 mem-index/mem_index /usr/local/bin/mem-index
+sudo systemctl restart memory.service
 ```
 
 ## History

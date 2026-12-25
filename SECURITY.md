@@ -9,7 +9,7 @@ depends on that credential — but do not reuse it anywhere.
 
 ## Runtime (Blood service)
 
-The service is `blood/mem` compiled to `/usr/local/bin/mem` (Blood 0.0.22,
+The service is `mem/` compiled to `/usr/local/bin/mem` (Blood 0.0.22,
 pre-alpha). Blood's cryptography and TLS are **unaudited**; this service never
 uses Blood TLS and must stay on loopback. Tokens are compared with
 `std.crypto.ct_eq` (constant time); that is the only crypto primitive used.
