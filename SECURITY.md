@@ -38,10 +38,11 @@ Generate secrets with `openssl rand -hex 32`.
 
 ## Exposure
 The service defaults to loopback-only. Plain HTTP exposes tokens on the
-network. `systemd-socket-proxyd` only forwards TCP; it does not add TLS. Keep
-`mem-lan.socket` disabled unless a TLS endpoint or encrypted tunnel protects the
-connection before it reaches this service. The local MCP bridge uses loopback
-and does not need the LAN socket.
+network. There is no LAN listener in the repo or on the host: the old
+`mem-lan.socket` plaintext forward was removed on 2026-12-25. To reach the
+service from another machine, put it behind an encrypted tunnel or a TLS
+reverse proxy; do not expose port 3200 directly. The local MCP bridge uses
+loopback.
 
 Unlike the Go v2 service, the Blood service has no Basic-auth web UI and no
 `MEM_ALLOW_UNAUTHENTICATED` opt-out: when no token is configured every route
@@ -56,9 +57,10 @@ except `/health` answers 401.
 The **only** backup path for `~/mem-wiki` is its git mirror
 (`git@gitlab-mem:ktypez/mem-wiki.git`). `mem-git-sync` commits and pushes after
 writes (triggered by the MCP bridge) and on a timer. The encrypted Salt backup
-that used to copy the wiki to `~/my-backup-repo` was retired on 2026-12-25 —
-`~/.local/bin/salt-backup.sh` is now a no-op stub and its systemd timers were
-removed. To restore, clone the mirror and point `MEM_WIKI_DIR` at the checkout.
+that used to copy the wiki to `~/my-backup-repo` was removed on 2026-12-25: its
+binary, config, keys, cache, backup repo, systemd units and GitHub repository
+are all gone. Nothing Salt-related remains. To restore, clone the mirror and
+point `MEM_WIKI_DIR` at the checkout.
 
 ## Runtime changes
 

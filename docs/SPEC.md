@@ -144,8 +144,9 @@ and `search`. There is no TUI, web UI, backup/restore, reindex or legacy import.
 Deployment on the lab host: Blood binaries are installed to
 `/usr/local/bin/mem`, `/usr/local/bin/mem-mcp`, `/usr/local/bin/mem-index`;
 systemd `memory.service` runs `ExecStart=/usr/local/bin/mem server` with env
-`/etc/mem/mem.env`. The optional `mem-lan.socket` is disabled by default
-because its socket proxy is plaintext.
+`/etc/mem/mem.env`. There is no LAN listener: the old plaintext
+`mem-lan.socket` forward was removed (2026-12-25). Use an encrypted tunnel or a
+TLS reverse proxy if another host must reach the service.
 
 ## 8. Clients
 
@@ -175,7 +176,8 @@ Limits (accepted trade-offs)
 - No web UI, TUI, backup/restore endpoints or CLI search/list in the Blood
   service.
 - The Blood toolchain is pre-alpha (0.0.22): crypto/TLS are unaudited, so the
-  service stays on loopback behind vaultctl and never uses Blood TLS.
+  service stays on loopback, gets its token via `vaultctl exec` (or the env file
+  on hosts without vaultctl), and never uses Blood TLS.
 
 ## 10. Legacy / rollback
 

@@ -52,12 +52,14 @@ blood test
    - `--token-file FILE` supplies your own token; it takes precedence over an
      existing vault entry. Never point a test at a host whose vault holds the
      real token unless you pass `--no-vaultctl`.
-4. writes `/etc/mem/mem.env` with non-secret config only:
-   `MEM_WIKI_DIR`, `MEM_LISTEN_ADDR=127.0.0.1:3200`, `MEM_TRASH_DAYS=30`.
+4. writes `/etc/mem/mem.env` with `MEM_WIKI_DIR`, `MEM_LISTEN_ADDR=127.0.0.1:3200`
+   and `MEM_TRASH_DAYS=30`. In vaultctl mode that is all it holds; in
+   no-vaultctl mode it also holds `MEM_API_TOKEN` (mode 0600, owned by the
+   service user).
 5. installs system units `memory.service`, `mem-organize.{service,timer}`,
    `mem-health.{service,timer}` and user units `mem-git-sync.{service,timer}`,
    `mem-agents-index.{service,timer}`; enables timers and starts the service.
-6. checks `http://127.0.0.1:3200/health`.
+6. checks `http://127.0.0.1:3200/health` and prints the wiki/env/prefix paths.
 
 Useful flags: `--prefix DIR`, `--env-file FILE`, `--user USER`, `--no-systemd`,
 `--no-vaultctl`, `--dry-run`.
@@ -76,12 +78,22 @@ touched. `--keep` keeps the temp dir for inspection.
 
 ## 4. Configure agent runtimes
 
-Point each MCP-capable runtime at the bridge:
+Point each MCP-capable runtime at the bridge. With vaultctl:
 
 ```json
 {
   "command": "/path/to/vaultctl",
   "args": ["exec", "MEM_API_TOKEN", "--env", "MEM_API_TOKEN", "--", "/usr/local/bin/mem-mcp"],
+  "env": { "MEM_SOURCE": "dsh" }
+}
+```
+
+Without vaultctl the bridge reads the token from `/etc/mem/mem.env` (see
+"Agents without vaultctl" below):
+
+```json
+{
+  "command": "/usr/local/bin/mem-mcp",
   "env": { "MEM_SOURCE": "dsh" }
 }
 ```
@@ -104,6 +116,13 @@ systemctl --user list-timers 'mem-*'
 Backup is the GitLab mirror only: `mem-git-sync.timer` commits and pushes the
 wiki every 2 minutes, and the MCP bridge triggers it after writes. There is no
 encrypted backup path and no HTTP backup/restore endpoint.
+
+Restore drill:
+
+```sh
+git clone <wiki remote> /tmp/wiki-restore
+MEM_WIKI_DIR=/tmp/wiki-restore mem list | tail -1
+```
 
 ## Without systemd
 

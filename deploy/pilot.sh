@@ -25,7 +25,11 @@ MCP="$REPO_DIR/mem-mcp/mem_mcp"
 WORK="$(mktemp -d)"
 WIKI="$WORK/wiki"
 mkdir -p "$WIKI"
-TOKEN="pilot-$(openssl rand -hex 12)"
+if command -v openssl >/dev/null 2>&1; then
+  TOKEN="pilot-$(openssl rand -hex 12)"
+else
+  TOKEN="pilot-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+fi
 LOG="$WORK/server.log"
 PID=""
 

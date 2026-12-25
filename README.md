@@ -86,15 +86,17 @@ seven tools: `memory_brief`, `memory_search`, `memory_page`, `memory_add`,
   first tool call and after a successful `memory_add` / `memory_extract`
   (`MEM_GIT_SYNC=0` opts out).
 
-Run it through vaultctl:
+Run it through vaultctl when one is present, otherwise start it directly:
 
 ```sh
 vaultctl exec MEM_API_TOKEN --env MEM_API_TOKEN -- /usr/local/bin/mem-mcp
+/usr/local/bin/mem-mcp          # no vaultctl: token comes from the env file
 ```
 
 The `~/AGENTS.md` index block is refreshed by `mem-index`
 (`/usr/local/bin/mem-index`) using the `<!-- mem-index:start -->` …
-`<!-- mem-index:end -->` markers.
+`<!-- mem-index:end -->` markers. If the file or markers are missing it appends
+a new block; a failed fetch leaves the file untouched.
 
 ## CLI
 
@@ -122,6 +124,13 @@ MEM_STEWARD_TOKEN=...               # accepted as an equivalent token
 MEM_TRASH_DAYS=30                   # organizer trash retention
 ```
 
+`MEM_API_TOKEN` is required for anything except `/health`. With `vaultctl`
+installed the token lives in the vault and the service unit injects it with
+`vaultctl exec`, so it never appears in a file. Without `vaultctl` (or with
+`--no-vaultctl`) `deploy/setup.sh` writes the token to the env file
+(mode 0600); `mem-mcp` and `mem-index` read that file when the variable is not
+already in their environment.
+
 ## Build
 
 Requires Blood 0.0.22+ and Clang 16+ for native builds.
@@ -129,7 +138,7 @@ Requires Blood 0.0.22+ and Clang 16+ for native builds.
 ```sh
 export PATH="$HOME/.blood/bin:$HOME/clang-local/bin:$PATH"
 export LD_LIBRARY_PATH="$HOME/clang-local/usr/lib/aarch64-linux-gnu:$HOME/clang-local/usr/lib"
-blood test                                             # workspace: 21 tests
+blood test                                             # workspace: 26 tests
 (cd mem && blood build --release)                      # -> mem/mem
 (cd mem-mcp && blood build --release)                  # -> mem-mcp/mem_mcp
 (cd mem-index && blood build --release)                # -> mem-index/mem_index
@@ -142,11 +151,22 @@ blood test                                             # workspace: 21 tests
 ./deploy/pilot.sh
 ```
 
-`deploy/setup.sh` installs the binaries, prepares the wiki directory (git-backed
-when `--git-remote` is given), stores the API token in `vaultctl` (or falls back
-to the env file when the vault is unavailable), writes `/etc/mem/mem.env`, and
-installs the system/user systemd units. `deploy/pilot.sh` runs a throwaway
-end-to-end smoke test (CLI, HTTP auth, MCP bridge). See [docs/SETUP.md](docs/SETUP.md)
+`deploy/setup.sh` installs the binaries and helper scripts, prepares the wiki
+directory (git-backed when `--git-remote` is given), configures the API token,
+writes `/etc/mem/mem.env`, installs the system/user systemd units and checks
+`/health`. It picks the token mode by itself:
+
+| | vaultctl available | no vaultctl (`--no-vaultctl`) |
+|---|---|---|
+| token | vault entry `MEM_API_TOKEN` | env file (mode 0600) |
+| service | `vaultctl exec … -- mem server` | `mem server` + `EnvironmentFile` |
+| units | order after `vaultctl.service` | no vaultctl reference |
+
+Other flags: `--prefix DIR`, `--env-file FILE`, `--token-file FILE`,
+`--user USER`, `--no-systemd`, `--dry-run`.
+
+`deploy/pilot.sh` runs a throwaway end-to-end smoke test (CLI, HTTP auth, MCP
+bridge) without touching the live wiki or service. See [docs/SETUP.md](docs/SETUP.md)
 and [docs/PILOT.md](docs/PILOT.md).
 
 ## History
