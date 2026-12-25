@@ -5,8 +5,10 @@
 #   1. installs the Blood binaries (mem, mem-mcp, mem-index) to a prefix
 #      (default /usr/local/bin; build them first with `blood build --release`)
 #   2. creates the wiki directory (git-backed if --git-remote is given)
-#   3. stores the API token in vaultctl (unless --token-file is given)
-#   4. writes /etc/mem/mem.env (non-secret config only)
+#   3. configures the API token: in vaultctl when available (token injected with
+#      `vaultctl exec`, never written to a file), otherwise in the env file
+#      (mode 0600) — no vaultctl required
+#   4. writes /etc/mem/mem.env (config; token only in the no-vaultctl mode)
 #   5. installs systemd units: memory.service, mem-organize, mem-health,
 #      mem-git-sync, mem-agents-index
 #   6. starts the service and runs a health check
@@ -39,12 +41,25 @@ while (($#)); do
     --no-vaultctl) USE_VAULT=0; shift ;;
     --no-systemd) WITH_SYSTEMD=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 say() { printf '==> %s\n' "$*"; }
+
+# gen_token prints a random 64-hex-char token; openssl is preferred, then
+# /dev/urandom (no extra dependency on a minimal host).
+gen_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 32
+  elif [ -r /dev/urandom ]; then
+    od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
+  else
+    echo "cannot generate a token: install openssl or provide --token-file FILE" >&2
+    exit 1
+  fi
+}
 if [ "$(id -u)" = 0 ]; then
   SUDO=""
 elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
@@ -131,7 +146,7 @@ if [ -n "$VAULTCTL_BIN" ] && "$VAULTCTL_BIN" status 2>/dev/null | grep -q '"init
     say "using existing vaultctl entry MEM_API_TOKEN"
     USE_VAULTCTL=1
   else
-    TOKEN="$(openssl rand -hex 32)"
+    TOKEN="$(gen_token)"
     say "generating and storing a new MEM_API_TOKEN in vaultctl"
     if printf '%s' "$TOKEN" | "$VAULTCTL_BIN" set MEM_API_TOKEN --stdin >/dev/null 2>&1; then
       USE_VAULTCTL=1
@@ -141,7 +156,7 @@ if [ -n "$VAULTCTL_BIN" ] && "$VAULTCTL_BIN" status 2>/dev/null | grep -q '"init
     fi
   fi
 elif [ -z "$TOKEN" ]; then
-  TOKEN="$(openssl rand -hex 32)"
+  TOKEN="$(gen_token)"
   say "vaultctl not used; generating a token for the env file"
 fi
 
@@ -167,21 +182,34 @@ else
     $SUDO install -d -m 0755 "$ENV_DIR"
   fi
   $SUDO install -m 0600 "$ENV_TMP" "$ENV_FILE"
+  # Without vaultctl the service user and its agent processes read the token
+  # from this file, so it must be readable by that user (still mode 0600).
+  if [ "$USE_VAULTCTL" != 1 ]; then
+    SERVICE_GROUP="$(id -gn "$SERVICE_USER" 2>/dev/null || echo "$SERVICE_USER")"
+    $SUDO chown "$SERVICE_USER:$SERVICE_GROUP" "$ENV_FILE" 2>/dev/null || true
+  fi
 fi
 $SUDO rm -f "$ENV_TMP" 2>/dev/null || rm -f "$ENV_TMP"
 
 # --- 5. systemd units ------------------------------------------------------
 if [ "$WITH_SYSTEMD" = 1 ]; then
   say "installing systemd units"
-  EXEC_SERVER="__MEM_BIN__ server"
   if [ "$USE_VAULTCTL" = 1 ] && [ -n "$VAULTCTL_BIN" ]; then
-    EXEC_SERVER="$VAULTCTL_BIN exec MEM_API_TOKEN --env MEM_API_TOKEN -- __MEM_BIN__ server"
+    EXEC_SERVER="$VAULTCTL_BIN exec MEM_API_TOKEN --env MEM_API_TOKEN -- $PREFIX/mem server"
+    EXEC_INDEX="$VAULTCTL_BIN exec MEM_API_TOKEN --env MEM_API_TOKEN -- $PREFIX/mem-index --limit 10"
+    AFTER_UNITS="network.target vaultctl.service"
+  else
+    EXEC_SERVER="$PREFIX/mem server"
+    EXEC_INDEX="$PREFIX/mem-index --limit 10"
+    AFTER_UNITS="network.target"
   fi
   render() {
     sed -e "s|__PREFIX__|$PREFIX|g" -e "s|__REPO_DIR__|$REPO_DIR|g" \
         -e "s|__ENV_FILE__|$ENV_FILE|g" -e "s|__WIKI_DIR__|$WIKI_DIR|g" \
         -e "s|__USER__|$SERVICE_USER|g" -e "s|__MEM_BIN__|$PREFIX/mem|g" \
         -e "s|__EXEC_SERVER__|$EXEC_SERVER|g" \
+        -e "s|__EXEC_INDEX__|$EXEC_INDEX|g" \
+        -e "s|__AFTER_UNITS__|$AFTER_UNITS|g" \
         "$REPO_DIR/deploy/systemd/$1"
   }
   render memory.service | write_unit /etc/systemd/system/memory.service

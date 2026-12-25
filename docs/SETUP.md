@@ -7,8 +7,11 @@ Install the Blood `mem` service on a fresh machine from a clone of this repo.
 - Blood 0.0.22+ (`~/.blood/bin` on PATH) and Clang 16+ for native builds.
   Blood's TLS/crypto are unaudited — the service is loopback-only and never
   uses Blood TLS.
-- `git`, `curl`, `openssl`; optional `vaultctl` for secret injection.
-- sudo for installing binaries and system units.
+- `git`, `curl`; optional `vaultctl` for secret injection. No vaultctl is
+  required: without it the token goes into the env file (mode 0600), and
+  `openssl` is optional too (`/dev/urandom` is the fallback).
+- sudo for installing binaries and system units. Without systemd, use
+  `--no-systemd` and run `mem server` yourself (see "Without systemd").
 
 ## 1. Build
 
@@ -35,16 +38,20 @@ blood test
    the git repo, fetches the remote and checks out `main`, and installs the
    union-merge `.gitattributes` and derived-file `.gitignore`.
 3. configures the API token:
-   - if `vaultctl` is initialized, the token lives in the vault entry
+   - **with vaultctl** (initialized): the token lives in the vault entry
      `MEM_API_TOKEN` (created with `openssl rand -hex 32` if missing), and the
      service starts through
      `vaultctl exec MEM_API_TOKEN --env MEM_API_TOKEN -- mem server` so the
-     value never lands in a unit or env file;
-   - if `vaultctl` is unavailable or locked, the token is written to the env
-     file (mode 0600) instead. Use `--token-file FILE` to supply your own token,
-     or `--no-vaultctl` to always keep it in the env file (useful for tests on a
-     host whose vault holds the real token — never point a test at the real
-     vault entry).
+     value never lands in a unit or env file. `mem-index` is started the same
+     way; the units order after `vaultctl.service`.
+   - **without vaultctl** (not installed, not initialized, or `--no-vaultctl`):
+     setup generates a 64-hex token and writes it into the env file
+     (`MEM_API_TOKEN=...`, mode 0600, owned by the service user). The units run
+     `mem server` / `mem-index` directly and load the env file themselves. No
+     `vaultctl` reference appears anywhere in the units.
+   - `--token-file FILE` supplies your own token; it takes precedence over an
+     existing vault entry. Never point a test at a host whose vault holds the
+     real token unless you pass `--no-vaultctl`.
 4. writes `/etc/mem/mem.env` with non-secret config only:
    `MEM_WIKI_DIR`, `MEM_LISTEN_ADDR=127.0.0.1:3200`, `MEM_TRASH_DAYS=30`.
 5. installs system units `memory.service`, `mem-organize.{service,timer}`,
@@ -97,6 +104,44 @@ systemctl --user list-timers 'mem-*'
 Backup is the GitLab mirror only: `mem-git-sync.timer` commits and pushes the
 wiki every 2 minutes, and the MCP bridge triggers it after writes. There is no
 encrypted backup path and no HTTP backup/restore endpoint.
+
+## Without systemd
+
+`./deploy/setup.sh --no-systemd` installs the binaries and writes the env file
+but installs no units. Run the server yourself:
+
+```sh
+set -a; . /etc/mem/mem.env; set +a
+mem server
+```
+
+or with a process supervisor of your choice (the service is a plain
+long-running process; `/health` is the readiness check). `mem-git-sync` and
+`mem-health` are plain scripts in the install prefix, so they can be scheduled
+with cron or any supervisor:
+
+```cron
+*/2 * * * * MEM_WIKI_DIR=$HOME/mem-wiki /usr/local/bin/mem-git-sync
+*/2 * * * * /usr/local/bin/mem-health
+```
+
+## Agents without vaultctl
+
+`mem-mcp` and `mem-index` read the token from `MEM_API_TOKEN` in the process
+environment, then `~/.hermes/.env`, then `/etc/mem/mem.env`. On a no-vaultctl
+host the env file holds the token, so MCP configs can start the bridge directly
+with no wrapper:
+
+```json
+{
+  "command": "/usr/local/bin/mem-mcp",
+  "env": { "MEM_SOURCE": "dsh" }
+}
+```
+
+(`mem-mcp` falls back to `/etc/mem/mem.env` when the file is readable by the
+user; if it is not, pass the token in the runtime's environment via
+`EnvironmentFile` in its service unit or an env file the runtime loads.)
 
 ## Uninstall
 
