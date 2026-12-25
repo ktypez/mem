@@ -109,3 +109,17 @@ test "backlinks find referring pages" {
         assert back[0] == "a"
     }
 }
+
+test "nested topic resolves to the existing page" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        let sub = std.path.join(dir, "services")
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.Fs.write_atomic(std.path.join(sub, "mem-service.md"), std.bytes.of_str("---\ntitle: mem service\n---\n\n## Facts\n- old\n"))?
+        assert slug_for_title("services/mem-service") == "services/mem-service"
+        let (p, created) = append_fact("services/mem-service", "", "new fact", "agent")
+        assert !created
+        assert p.slug == "services/mem-service"
+        assert p.body.contains("new fact")
+    }
+}

@@ -328,6 +328,14 @@ pub fn slug_for_title(title: str) -> str needs { std.sys.Env, std.sys.Fs } {
             return p.slug.clone()
         }
     }
+    // A topic that is already a page path ("services/mem-service") names that
+    // page directly when it exists; only titles without a slash are slugified.
+    if title.contains("/") {
+        let clean = safe_slug(title) ?? slugify(title)
+        if std.sys.Fs.exists(page_file(clean)) ?? false {
+            return clean
+        }
+    }
     let base = slugify(title)
     let slug = base.clone()
     let i = 2u64
