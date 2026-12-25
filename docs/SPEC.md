@@ -10,7 +10,11 @@ Source of truth: `mem/wiki.blood`, `mem/search.blood`, `mem/server.blood`,
 A wiki-style memory service for AI agents.
 
 - **Markdown pages on disk are the source of truth.** One page = one file
-  `<slug>.md` in `MEM_WIKI_DIR` (default `~/mem-wiki`).
+  `<slug>.md` in `MEM_WIKI_DIR` (default `~/mem-wiki`). A slug may be a folder
+  path (`services/mem-service`), so pages can be grouped by kind.
+- **Links and backlinks.** `related: [slug, …]` in the front matter plus ordinary
+  markdown links in the body define references; `mem links PAGE` and
+  `GET /v1/wiki/links?slug=` return both directions.
 - **No search index.** Search is a live case-insensitive substring scan over the
   page files on every request; there is no SQLite/FTS database and no rescan
   timer. Hand edits are visible immediately.
@@ -73,6 +77,7 @@ Everything else requires a Bearer token (`MEM_API_TOKEN`;
 | Method & path | Behaviour |
 |---|---|
 | `GET /v1/wiki/pages` | list pages (frontmatter + 160-char body preview) |
+| `GET /v1/wiki/links?slug=X` | outgoing links and backlinks for a page |
 | `POST /v1/wiki/pages` | create/upsert `{title?, slug?, body, tags}`; no slug → slug from title (case-insensitive title match reuses the existing page) |
 | `GET /v1/wiki/pages/{slug}` | full page |
 | `PUT /v1/wiki/pages/{slug}` | replace body / title / tags |
@@ -110,6 +115,7 @@ mem list [-json]                  # pages (title, slug, date, tags)
 mem show PAGE                     # raw markdown page
 mem search QUERY [-limit N] [-json]
 mem add PAGE TEXT [-source S]     # append a fact line (default source: cli)
+mem links PAGE [-json]            # outgoing links and backlinks for a page
 mem toc [--file PATH] [--check]   # regenerate the README.md table of contents
 mem backup --file ARCHIVE.tar.gz  # optional tar.gz snapshot (git is default)
 mem restore --file ARCHIVE.tar.gz --into EMPTY_DIR   # extract it
@@ -121,10 +127,12 @@ The CLI reads/writes `MEM_WIKI_DIR` directly and needs no server. `show` looks
 up by slug, then by title. `search` joins all positional words into one query
 and defaults to limit 10. Output is plain text; `-json` is available on `list`
 and `search`. `toc` rewrites the managed
-`<!-- mem-toc:start --> … <!-- mem-toc:end -->` block in `README.md` (sorted by
-title, one link and summary per page, `README` skipped); `--check` exits 1 when
-the block is stale. `mem-git-sync` runs it before each commit. There is no TUI,
-web UI, HTTP backup/restore, reindex or legacy import.
+`<!-- mem-toc:start --> … <!-- mem-toc:end -->` block in `README.md` (grouped
+by folder, sorted by slug, one link and summary per page, `README` skipped);
+`--check` exits 1 when the block is stale. `mem-git-sync` runs it before each
+commit. `links` shows the page's markdown links plus its `related` frontmatter
+entries and the pages that link back. There is no TUI, web UI, HTTP
+backup/restore, reindex or legacy import.
 
 ## 6. Organizer
 

@@ -127,7 +127,8 @@ pub struct PageBrief {
 pub fn brief_preview(s: str, width: u64) -> str {
     let clean = ""
     let first = true
-    for part in s.split(" ") {
+    let flat = std.text.replace(std.text.replace(s, "\n", " "), "\t", " ")
+    for part in flat.split(" ") {
         let t = part.trim()
         if t.is_empty() {
             continue

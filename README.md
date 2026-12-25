@@ -12,8 +12,9 @@ in 2026-12-25 (history keeps them).
 
 ## Design
 
-- **Markdown files are the source of truth.** Each page is `<slug>.md` with a
-  small frontmatter header (title, tags, created, updated, updated_by).
+- **Markdown files are the source of truth.** Each page is `<slug>.md` (a slug
+  may be a folder path, e.g. `services/mem-service`) with a small frontmatter
+  header (title, tags, created, updated, updated_by, optional related).
 - **Facts are appended, never buried.** `POST /v1/memory/nodes` or
   `/v1/memory/extract` writes a `- <fact> — <source>, <date>` line under the
   page's `## Facts` section. Duplicate bodies update the page instead of piling up.
@@ -109,13 +110,17 @@ mem list [-json]                  # list pages
 mem show PAGE                     # show a page (raw markdown)
 mem search QUERY [-limit N] [-json]
 mem add PAGE TEXT [-source S]     # append a fact line
+mem links PAGE [-json]            # outgoing links and backlinks for a page
 mem toc [--file PATH] [--check]   # regenerate the README.md table of contents
 mem organize                      # dedupe, trash rotation, log the run
 mem help
 ```
 
 The CLI reads/writes the wiki directory directly — no server needed. Output is
-plain text; `-json` gives machine-readable output for `list` and `search`.
+plain text; `-json` gives machine-readable output for `list`, `search` and
+`links`. `links` reads the page's markdown links plus its `related` frontmatter
+list and returns both the outgoing links and the pages that point back.
+
 There is no web UI or TUI.
 
 ## Configuration

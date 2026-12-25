@@ -42,7 +42,7 @@ test "cli add appends fact" {
         let out = cli_add("Ops", "deploy done", "tester")
         assert out.contains("appended to \"Ops\"")
         assert out.contains("created")
-        let p = load_page("Ops") ?? Page { slug: "", title: "", tags: Vec.new<str>(), body: "", created_at: "", updated_at: "", updated_by: "" }
+        let p = load_page("Ops") ?? Page { slug: "", title: "", tags: Vec.new<str>(), related: Vec.new<str>(), body: "", created_at: "", updated_at: "", updated_by: "" }
         assert p.body.contains("deploy done")
     }
 }

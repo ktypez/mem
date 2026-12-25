@@ -44,6 +44,13 @@ pub struct StatusBody {
 }
 
 @derive(std.Json, Eq, Show)
+pub struct LinksBody {
+    slug: str,
+    links: Vec<str>,
+    backlinks: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
 pub struct SearchNode {
     id: str,
     body: str,
@@ -326,6 +333,9 @@ fn page_text(p: Page) -> str {
     }
     b.push(p.body.trim())
     b.push("\n")
+    if !p.related.is_empty() {
+        b.push("\n_related: ${std.text.join(p.related, ", ")}_\n")
+    }
     b
 }
 
@@ -367,6 +377,25 @@ pub fn handle_wiki_page(mut req: http.Request, slug: str) -> http.Response needs
         }
         _ => with_security_headers(error_response(405, "method not allowed")),
     }
+}
+
+pub fn handle_links(req: http.Request) -> http.Response needs { std.sys.Env, std.sys.Fs } {
+    if req.method() != .Get {
+        return with_security_headers(error_response(405, "method not allowed"))
+    }
+    let slug = (query_param(req, "slug") ?? "").trim()
+    if slug.is_empty() {
+        return with_security_headers(error_response(400, "slug required"))
+    }
+    if load_page(slug) is .None {
+        return with_security_headers(error_response(404, "page not found"))
+    }
+    let r = http.Response.json(200, LinksBody {
+        slug: slug.clone(),
+        links: links_to(slug),
+        backlinks: backlinks_of(slug),
+    })
+    with_security_headers(r)
 }
 
 pub fn handle_reindex(req: http.Request) -> http.Response {
@@ -600,6 +629,7 @@ layer MemApp: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
         b.add(.Get, "/api/inbox", 16)?
         b.add(.Get, "/api/nodes", 17)?
         b.add(.Post, "/api/nodes", 18)?
+        b.add(.Get, "/v1/wiki/links", 19)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -635,6 +665,7 @@ layer MemApp: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
             16 => handle_inbox(req),
             17 => handle_nodes(mut req),
             18 => handle_nodes(mut req),
+            19 => handle_links(req),
             _ => with_security_headers(error_response(404, "not found")),
         }
     }
@@ -743,6 +774,10 @@ fn dispatch_cli(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys
     }
     if cmd == "restore" {
         std.sys.Stdio.write_out(cli_restore(rest))?
+        return true
+    }
+    if cmd == "links" {
+        std.sys.Stdio.write_out(cli_links(rest))?
         return true
     }
     if cmd == "toc" {

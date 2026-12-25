@@ -12,14 +12,18 @@ test "wiki safe slug" {
     assert safe_slug("").is_none()
     assert safe_slug("..").is_none()
     assert safe_slug("../x").is_none()
-    assert safe_slug("a/b").is_none()
+    assert safe_slug("a/b") is .Some
+    assert safe_slug("agents/dsh") is .Some
+    assert safe_slug("a//b").is_none()
+    assert safe_slug("/a").is_none()
+    assert safe_slug("trash/x").is_none()
     assert safe_slug(".hidden").is_none()
     assert safe_slug("ok-page") is .Some
 }
 
 test "wiki render parse roundtrip" {
     let p = Page {
-        slug: "billing", title: "Billing", tags: ["ops", "money"],
+        slug: "billing", title: "Billing", tags: ["ops", "money"], related: Vec.new<str>(),
         body: "## Facts\n- invoice sent monthly\n",
         created_at: "2026-11-14T00:00:00Z", updated_at: "2026-11-14T00:00:00Z", updated_by: "agent",
     }
@@ -42,7 +46,7 @@ test "wiki page roundtrip on memfs" {
         std.sys.Fs.make_dir_all("/w")?
         // simulate via env is not possible in provide; use direct helpers
         let p = Page {
-            slug: "billing", title: "Billing", tags: ["ops"], body: "## Facts\n- one\n",
+            slug: "billing", title: "Billing", tags: ["ops"], related: Vec.new<str>(), body: "## Facts\n- one\n",
             created_at: "", updated_at: "", updated_by: "agent",
         }
         let rendered = render_page(p)
@@ -51,5 +55,57 @@ test "wiki page roundtrip on memfs" {
         let back = parse_page_file("billing", raw)
         assert back.title == "Billing"
         assert back.tags[0] == "ops"
+    }
+}
+
+test "nested page list and load" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(std.path.join(dir, "agents"))?
+        let sub = std.path.join(dir, "agents")
+        std.sys.Fs.write_atomic(std.path.join(sub, "dsh.md"), std.bytes.of_str("---\ntitle: DSH\n---\n\n- fact\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "top.md"), std.bytes.of_str("---\ntitle: Top\n---\n\n- fact\n"))?
+        let pages = list_pages()
+        assert pages.len() == 2
+        let nested = load_page("agents/dsh") ?? Page { slug: "", title: "", tags: Vec.new<str>(), related: Vec.new<str>(), body: "", created_at: "", updated_at: "", updated_by: "" }
+        assert nested.title == "DSH"
+        assert nested.slug == "agents/dsh"
+    }
+}
+
+test "page links from body and related" {
+    let p = Page {
+        slug: "agents/dsh", title: "DSH", tags: Vec.new<str>(), related: ["services/mem"],
+        body: "- see [mem](services/mem.md) and [vault](services/vaultctl.md) and [web](https://x)\n",
+        created_at: "", updated_at: "", updated_by: "",
+    }
+    let links = page_links(p)
+    assert links.contains("services/mem")
+    assert links.contains("services/vaultctl")
+    assert links.contains("services/mem")
+    assert !links.contains("https://x")
+}
+
+test "related frontmatter roundtrip" {
+    let p = Page {
+        slug: "agents/dsh", title: "DSH", tags: ["agent"], related: ["services/mem", "services/vaultctl"],
+        body: "## Facts\n- x\n", created_at: "", updated_at: "", updated_by: "agent",
+    }
+    let rendered = render_page(p)
+    assert rendered.contains("related: [services/mem, services/vaultctl]")
+    let back = parse_page_file("agents/dsh", rendered)
+    assert back.related.len() == 2
+    assert back.related[0] == "services/mem"
+}
+
+test "backlinks find referring pages" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "a.md"), std.bytes.of_str("---\ntitle: A\nrelated: [b]\n---\n\n- x\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "b.md"), std.bytes.of_str("---\ntitle: B\n---\n\n- y\n"))?
+        let back = backlinks_of("b")
+        assert back.len() == 1
+        assert back[0] == "a"
     }
 }

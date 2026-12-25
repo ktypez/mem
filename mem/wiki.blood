@@ -7,6 +7,7 @@ pub struct Page {
     slug: str,
     title: str,
     tags: Vec<str>,
+    related: Vec<str>,
     body: str,
     created_at: str,
     updated_at: str,
@@ -16,7 +17,7 @@ pub struct Page {
 pub const facts_heading: str = "## Facts"
 
 fn empty_page() -> Page {
-    Page { slug: "", title: "", tags: Vec.new<str>(), body: "", created_at: "", updated_at: "", updated_by: "" }
+    Page { slug: "", title: "", tags: Vec.new<str>(), related: Vec.new<str>(), body: "", created_at: "", updated_at: "", updated_by: "" }
 }
 
 pub fn wiki_dir() -> str needs { std.sys.Env } {
@@ -76,11 +77,23 @@ pub fn slugify(title: str) -> str {
     std.text.trim_bytes(out, { b: u8 => is_dash(b) })
 }
 
-// safe_slug rejects anything that could escape the wiki directory.
+// safe_slug rejects anything that could escape the wiki directory. A slug may
+// be a nested path (folder/page): every segment must be a plain name, and the
+// reserved folders (.git, trash, public, scripts) are not addressable as pages.
 pub fn safe_slug(slug: str) -> Option<str> {
     let s = slug.trim()
-    if s.is_empty() || s == "." || s == ".." || s.starts_with(".") || s.contains("..")
-        || s.contains("/") || s.contains("\\") {
+    if s.is_empty() || s.starts_with("/") || s.ends_with("/") || s.contains("\\")
+        || s.contains("..") || s.contains("//") {
+        return .None
+    }
+    for part in s.split("/") {
+        let seg = part.trim()
+        if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with(".") {
+            return .None
+        }
+    }
+    let head = s.split("/")[0].trim()
+    if head == "trash" || head == "public" || head == "scripts" || head == ".git" {
         return .None
     }
     .Some(s.clone())
@@ -98,6 +111,11 @@ pub fn render_page(p: Page) -> str {
     b.push(p.updated_at)
     b.push("\nupdated_by: ")
     b.push(p.updated_by)
+    if !p.related.is_empty() {
+        b.push("\nrelated: [")
+        b.push(std.text.join(p.related, ", "))
+        b.push("]")
+    }
     b.push("\n---\n\n")
     b.push(p.body)
     if !b.ends_with("\n") {
@@ -111,7 +129,7 @@ pub fn render_page(p: Page) -> str {
 // content becomes the body.
 pub fn parse_page_file(slug: str, content: str) -> Page {
     let p = Page {
-        slug: slug.clone(), title: slug.clone(), tags: Vec.new<str>(), body: "",
+        slug: slug.clone(), title: slug.clone(), tags: Vec.new<str>(), related: Vec.new<str>(), body: "",
         created_at: "", updated_at: "", updated_by: "",
     }
     if content.starts_with("---\n") {
@@ -145,6 +163,20 @@ pub fn parse_page_file(slug: str, content: str) -> Page {
                             p.tags.push(tt.clone())
                         }
                     }
+                } else if key == "related" {
+                    let inner = val
+                    if inner.starts_with("[") {
+                        inner = inner[1..].clone()
+                    }
+                    if inner.ends_with("]") {
+                        inner = inner[..inner.len() - 1].clone()
+                    }
+                    for t in inner.split(",") {
+                        let tt = t.trim()
+                        if !tt.is_empty() {
+                            p.related.push(tt.clone())
+                        }
+                    }
                 } else if key == "created" {
                     p.created_at = val.clone()
                 } else if key == "updated" {
@@ -162,6 +194,31 @@ pub fn parse_page_file(slug: str, content: str) -> Page {
 
 fn page_file(slug: str) -> str needs { std.sys.Env } {
     std.path.join(wiki_dir(), "${slug}.md")
+}
+
+// list_dir_pages appends every .md page under dir (recursively) to out.
+// `prefix` is the slug path of dir relative to the wiki root.
+fn list_dir_pages(dir: str, prefix: str, mut out: Vec<Page>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? return
+    for e in entries {
+        let full = std.path.join(dir, e.name)
+        if e.kind == .Dir {
+            if e.name == ".git" || e.name == "trash" || e.name == "public" || e.name == "scripts" || e.name.starts_with(".") {
+                continue
+            }
+            let sub = if prefix.is_empty() { e.name.clone() } else { "${prefix}/${e.name}" }
+            list_dir_pages(full, sub, mut out)
+            continue
+        }
+        if e.kind != .File || !e.name.ends_with(".md") {
+            continue
+        }
+        let stem = e.name[..e.name.len() - 3].clone()
+        let slug = if prefix.is_empty() { stem.clone() } else { "${prefix}/${stem}" }
+        let raw = std.sys.Fs.read_text(full) ?? continue
+        let p = parse_page_file(slug, raw)
+        out.push(p)
+    }
 }
 
 fn now_rfc3339() -> str needs { std.sys.Clock } {
@@ -185,7 +242,10 @@ pub fn load_page(slug: str) -> Option<Page> needs { std.sys.Env, std.sys.Fs } {
 fn save_page_unlocked(mut p: Page) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     p.updated_at = now_rfc3339()
     let final = page_file(p.slug)
-    std.sys.Fs.make_dir_all(wiki_dir())?
+    let parent = try { std.path.parent(final)? } catch { std.NotFound { .. } => "" }
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
     std.sys.Fs.write_atomic(final, std.bytes.of_str(render_page(p)))?
     true
 }
@@ -217,6 +277,7 @@ pub fn upsert_page(slug: str, title: str, body: str, tags: Vec<str>, by: str) ->
             slug: clean.clone(),
             title: if title.trim().is_empty() { clean.clone() } else { title.clone() },
             tags: if tags.is_empty() { t } else { tags.clone() },
+            related: Vec.new<str>(),
             body: body.clone(), created_at: now.clone(), updated_at: now.clone(), updated_by: by.clone(),
         }
     } else {
@@ -236,6 +297,10 @@ pub fn upsert_page(slug: str, title: str, body: str, tags: Vec<str>, by: str) ->
     }
     if !by.is_empty() {
         p.updated_by = by.clone()
+    }
+    let rel = related_from(body)
+    if !rel.is_empty() {
+        p.related = rel
     }
     if p.body.trim().is_empty() {
         p.body = "${facts_heading}\n"
@@ -258,15 +323,9 @@ pub fn upsert_page(slug: str, title: str, body: str, tags: Vec<str>, by: str) ->
 // derives a fresh unique slug for a new one.
 pub fn slug_for_title(title: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let dir = wiki_dir()
-    let entries = std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>()
-    for e in entries {
-        if e.kind == .File && e.name.ends_with(".md") {
-            let slug = e.name[..e.name.len() - 3].clone()
-            let raw = std.sys.Fs.read_text(std.path.join(dir, e.name)) ?? ""
-            let p = parse_page_file(slug, raw)
-            if p.title.lower() == title.lower() {
-                return p.slug
-            }
+    for p in list_pages() {
+        if p.title.lower() == title.lower() {
+            return p.slug.clone()
         }
     }
     let base = slugify(title)
@@ -300,6 +359,7 @@ pub fn append_fact(topic: str, subject: str, body: str, source: str) -> (Page, b
     let p = load_page(slug) ?? Page {
         slug: slug.clone(), title: title.clone(),
         tags: { let t = Vec.new<str>(); t.push("memory"); t },
+        related: Vec.new<str>(),
         body: "${facts_heading}\n", created_at: now.clone(), updated_at: now.clone(), updated_by: "",
     }
     let src = if source.is_empty() { "agent".clone() } else { source.clone() }
@@ -337,16 +397,7 @@ pub fn append_fact(topic: str, subject: str, body: str, source: str) -> (Page, b
 // list_pages returns every page, newest first.
 pub fn list_pages() -> Vec<Page> needs { std.sys.Env, std.sys.Fs } {
     let out = Vec.new<Page>()
-    let entries = std.sys.Fs.list(wiki_dir()) ?? Vec.new<std.sys.DirEntry>()
-    for e in entries {
-        if e.kind != .File || !e.name.ends_with(".md") {
-            continue
-        }
-        let slug = e.name[..e.name.len() - 3].clone()
-        let raw = std.sys.Fs.read_text(std.path.join(wiki_dir(), e.name)) ?? continue
-        let p = parse_page_file(slug, raw)
-        out.push(p)
-    }
+    list_dir_pages(wiki_dir(), "", mut out)
     out.sort_by({ (a: Page, b: Page) -> std.Ordering => b.updated_at.cmp(a.updated_at) })
     out
 }
@@ -361,7 +412,8 @@ pub fn delete_page(slug: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, st
     let trash = std.path.join(wiki_dir(), "trash")
     let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
     let compact = std.text.replace(std.text.replace(stamp, ":", ""), "-", "")
-    let dst = std.path.join(trash, "${clean}.${compact[0..15]}.md")
+    let flat = std.text.replace(clean.clone(), "/", "__")
+    let dst = std.path.join(trash, "${flat}.${compact[0..15]}.md")
     let ok = try {
         std.sys.Fs.make_dir_all(trash)?
         std.sys.Fs.rename(src, dst)?
@@ -371,4 +423,110 @@ pub fn delete_page(slug: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, st
         return .None
     }
     .Some(dst)
+}
+
+// --- links and backlinks ---------------------------------------------------
+// Links are ordinary markdown links in a page body plus the `related`
+// frontmatter list. A target is a wiki page when its path resolves to an
+// existing page slug (with or without the .md suffix).
+
+pub const related_heading: str = "## Related"
+
+// page_links returns the slugs this page points at: markdown links whose
+// target is a wiki page, and entries of the related frontmatter list.
+pub fn page_links(p: Page) -> Vec<str> {
+    let out = Vec.new<str>()
+    let mut_scan = p.body.clone()
+    let i = 0u64
+    while true {
+        let rest = mut_scan[i..].clone()
+        let close = try { std.text.find(rest, "](")? } catch { _ => break }
+        let after = rest[close + 2..].clone()
+        let end = try { std.text.find(after, ")")? } catch { _ => break }
+        let raw = after[0..end].trim()
+        i += close + 2 + end + 1
+        if raw.is_empty() || raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("mailto:") || raw.starts_with("#") {
+            continue
+        }
+        let path = raw.split("#")[0].trim()
+        if path.is_empty() || path.starts_with("/") || path.starts_with("~") {
+            continue
+        }
+        let target = if path.ends_with(".md") { path[..path.len() - 3].clone() } else { path.clone() }
+        if !target.is_empty() && !out.contains(target) {
+            out.push(target)
+        }
+    }
+    for r in p.related {
+        let t = r.trim()
+        if t.is_empty() {
+            continue
+        }
+        let target = if t.ends_with(".md") { t[..t.len() - 3].clone() } else { t.clone() }
+        if !out.contains(target) {
+            out.push(target)
+        }
+    }
+    out
+}
+
+// related_from parses a `related: [a, b]` line out of a JSON-ish body when a
+// caller supplies one via the API. The frontmatter parser is the normal path.
+pub fn related_from(body: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for line in body.split("\n") {
+        let t = line.trim()
+        if !t.starts_with("related:") {
+            continue
+        }
+        let inner = t[8..].trim()
+        if inner.starts_with("[") {
+            inner = inner[1..].clone()
+        }
+        if inner.ends_with("]") {
+            inner = inner[..inner.len() - 1].clone()
+        }
+        for part in inner.split(",") {
+            let p = part.trim()
+            if !p.is_empty() && !out.contains(p.clone()) {
+                out.push(p.clone())
+            }
+        }
+        break
+    }
+    out
+}
+
+// links_of maps each page slug to the slugs it points at.
+pub fn links_of(pages: Vec<Page>) -> std.Map<str, Vec<str>> {
+    let m = std.Map.new<str, Vec<str>>()
+    for p in pages {
+        m.insert(p.slug.clone(), page_links(p))
+    }
+    m
+}
+
+// backlinks_of returns the pages that link to `slug`.
+pub fn backlinks_of(slug: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out = Vec.new<str>()
+    let target = slug.trim()
+    if target.is_empty() {
+        return out
+    }
+    for p in list_pages() {
+        if p.slug == target {
+            continue
+        }
+        let links = page_links(p)
+        if links.contains(target) {
+            out.push(p.slug.clone())
+        }
+    }
+    out
+}
+
+// links_to returns the pages `slug` points at.
+pub fn links_to(slug: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let p = load_page(slug) ?? return Vec.new<str>()
+    page_links(p)
 }
