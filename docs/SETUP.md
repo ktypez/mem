@@ -41,7 +41,10 @@ blood test
      `vaultctl exec MEM_API_TOKEN --env MEM_API_TOKEN -- mem server` so the
      value never lands in a unit or env file;
    - if `vaultctl` is unavailable or locked, the token is written to the env
-     file (mode 0600) instead. Use `--token-file FILE` to supply your own token.
+     file (mode 0600) instead. Use `--token-file FILE` to supply your own token,
+     or `--no-vaultctl` to always keep it in the env file (useful for tests on a
+     host whose vault holds the real token — never point a test at the real
+     vault entry).
 4. writes `/etc/mem/mem.env` with non-secret config only:
    `MEM_WIKI_DIR`, `MEM_LISTEN_ADDR=127.0.0.1:3200`, `MEM_TRASH_DAYS=30`.
 5. installs system units `memory.service`, `mem-organize.{service,timer}`,
@@ -50,7 +53,7 @@ blood test
 6. checks `http://127.0.0.1:3200/health`.
 
 Useful flags: `--prefix DIR`, `--env-file FILE`, `--user USER`, `--no-systemd`,
-`--dry-run`.
+`--no-vaultctl`, `--dry-run`.
 
 ## 3. Pilot
 

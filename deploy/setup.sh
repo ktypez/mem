@@ -13,8 +13,8 @@
 #
 # Usage:
 #   deploy/setup.sh [--prefix DIR] [--wiki-dir DIR] [--env-file FILE]
-#                   [--git-remote URL] [--token-file FILE] [--no-systemd]
-#                   [--user USER] [--dry-run]
+#                   [--git-remote URL] [--token-file FILE] [--no-vaultctl]
+#                   [--no-systemd] [--user USER] [--dry-run]
 set -euo pipefail
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,6 +24,7 @@ ENV_FILE=/etc/mem/mem.env
 GIT_REMOTE=""
 TOKEN_FILE=""
 WITH_SYSTEMD=1
+USE_VAULT=1
 SERVICE_USER="${SUDO_USER:-$(id -un)}"
 DRY_RUN=0
 
@@ -35,6 +36,7 @@ while (($#)); do
     --git-remote) GIT_REMOTE="$2"; shift 2 ;;
     --token-file) TOKEN_FILE="$2"; shift 2 ;;
     --user) SERVICE_USER="$2"; shift 2 ;;
+    --no-vaultctl) USE_VAULT=0; shift ;;
     --no-systemd) WITH_SYSTEMD=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
@@ -71,6 +73,7 @@ write_unit() {
 
 # --- 1. binaries -----------------------------------------------------------
 say "installing binaries into $PREFIX"
+run_sudo install -d -m 0755 "$PREFIX"
 for pair in "mem:mem" "mem-mcp:mem_mcp" "mem-index:mem_index"; do
   name="${pair%%:*}"; src="${pair##*:}"
   bin="$REPO_DIR/$name/$src"
@@ -103,8 +106,11 @@ fi
 say "configuring API token"
 TOKEN=""
 USE_VAULTCTL=0
-VAULTCTL_BIN="$(command -v vaultctl 2>/dev/null || true)"
-[ -n "$VAULTCTL_BIN" ] || [ ! -x "$HOME/.local/bin/vaultctl" ] || VAULTCTL_BIN="$HOME/.local/bin/vaultctl"
+VAULTCTL_BIN=""
+if [ "$USE_VAULT" = 1 ]; then
+  VAULTCTL_BIN="$(command -v vaultctl 2>/dev/null || true)"
+  [ -n "$VAULTCTL_BIN" ] || [ ! -x "$HOME/.local/bin/vaultctl" ] || VAULTCTL_BIN="$HOME/.local/bin/vaultctl"
+fi
 
 if [ -n "$TOKEN_FILE" ]; then
   if [ ! -r "$TOKEN_FILE" ]; then echo "token file not readable: $TOKEN_FILE" >&2; exit 1; fi
@@ -113,17 +119,17 @@ if [ -n "$TOKEN_FILE" ]; then
 fi
 
 if [ -n "$VAULTCTL_BIN" ] && "$VAULTCTL_BIN" status 2>/dev/null | grep -q '"initialized":true'; then
-  if "$VAULTCTL_BIN" list 2>/dev/null | grep -qx MEM_API_TOKEN; then
-    say "using existing vaultctl entry MEM_API_TOKEN"
-    USE_VAULTCTL=1
-  elif [ -n "$TOKEN" ]; then
-    say "storing MEM_API_TOKEN in vaultctl"
+  if [ -n "$TOKEN" ]; then
+    say "storing the supplied token in vaultctl as MEM_API_TOKEN"
     if printf '%s' "$TOKEN" | "$VAULTCTL_BIN" set MEM_API_TOKEN --stdin >/dev/null 2>&1; then
       USE_VAULTCTL=1
       TOKEN=""
     else
       say "vaultctl is locked (run 'vaultctl unlock --remember' in a terminal); token goes to the env file"
     fi
+  elif "$VAULTCTL_BIN" list 2>/dev/null | grep -qx MEM_API_TOKEN; then
+    say "using existing vaultctl entry MEM_API_TOKEN"
+    USE_VAULTCTL=1
   else
     TOKEN="$(openssl rand -hex 32)"
     say "generating and storing a new MEM_API_TOKEN in vaultctl"
@@ -136,7 +142,7 @@ if [ -n "$VAULTCTL_BIN" ] && "$VAULTCTL_BIN" status 2>/dev/null | grep -q '"init
   fi
 elif [ -z "$TOKEN" ]; then
   TOKEN="$(openssl rand -hex 32)"
-  say "vaultctl not available; generating a token for the env file"
+  say "vaultctl not used; generating a token for the env file"
 fi
 
 # --- 4. env file -----------------------------------------------------------
@@ -154,10 +160,15 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "DRY-RUN: would install $ENV_FILE (mode 0600) with:"
   sed 's/^MEM_API_TOKEN=.*/MEM_API_TOKEN=<redacted>/' "$ENV_TMP"
 else
-  $SUDO install -d -m 0750 "$(dirname "$ENV_FILE")"
+  # Create the parent only if missing; never chmod an existing directory
+  # (install -d -m would reset /tmp or /etc to 0755).
+  ENV_DIR="$(dirname "$ENV_FILE")"
+  if [ ! -d "$ENV_DIR" ]; then
+    $SUDO install -d -m 0755 "$ENV_DIR"
+  fi
   $SUDO install -m 0600 "$ENV_TMP" "$ENV_FILE"
 fi
-rm -f "$ENV_TMP"
+$SUDO rm -f "$ENV_TMP" 2>/dev/null || rm -f "$ENV_TMP"
 
 # --- 5. systemd units ------------------------------------------------------
 if [ "$WITH_SYSTEMD" = 1 ]; then
