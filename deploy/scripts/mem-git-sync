@@ -28,6 +28,12 @@ cd "$WIKI" || exit 0
 exec 9>"$WIKI/.git/mem-sync.lock"
 flock -n 9 || { exit 0; }
 
+# 0. Refresh the generated table of contents in README.md (best effort; the
+#    binary is optional, so a host without mem installed still syncs).
+if command -v mem >/dev/null 2>&1; then
+  MEM_WIKI_DIR="$WIKI" mem toc >/dev/null 2>&1 || true
+fi
+
 # 1. Commit local work (agent appends via the service, hand edits in an editor).
 if [ -n "$(git status --porcelain)" ]; then
   git add -A

@@ -22,9 +22,11 @@ in 2026-12-25 (history keeps them).
 - **Search is a live scan.** Every request lists the page files and matches
   substrings case-insensitively, so Thai and other unspaced languages work and
   hand edits are visible immediately — there is no index to rebuild or rescan.
-- **Single backup path.** The wiki directory is a git repo mirrored to a
-  private GitLab project; `mem-git-sync` commits and pushes after writes and on
-  a timer. No separate encrypted backup runs for it.
+- **Backup: git first.** The wiki directory is a git repo mirrored to a private
+  GitLab project; `mem-git-sync` commits and pushes after writes and on a
+  timer. An optional `mem backup --file ARCHIVE.tar.gz` takes a portable tar.gz
+  snapshot (and `mem restore --file … --into EMPTY_DIR` extracts it); it is a
+  fallback, not a second scheduled backup.
 
 ## Layout
 
@@ -68,7 +70,8 @@ page/hit under a header line (`mem index: N of M pages`, `mem search: N hit(s)`)
 the default, so existing clients are unaffected.
 
 There are **no** `/v1/memory/backup` or `/v1/memory/restore` endpoints: the
-GitLab mirror is the only backup path.
+GitLab mirror is the default backup path. The CLI's optional
+`mem backup --file` / `mem restore` work on the filesystem instead.
 
 ## MCP bridge
 
@@ -106,6 +109,7 @@ mem list [-json]                  # list pages
 mem show PAGE                     # show a page (raw markdown)
 mem search QUERY [-limit N] [-json]
 mem add PAGE TEXT [-source S]     # append a fact line
+mem toc [--file PATH] [--check]   # regenerate the README.md table of contents
 mem organize                      # dedupe, trash rotation, log the run
 mem help
 ```

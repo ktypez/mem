@@ -19,9 +19,11 @@ A wiki-style memory service for AI agents.
 - **Append semantics.** New knowledge is appended as fact lines; nothing is
   silently overwritten.
 - **Nothing is erased.** Page deletion moves the file into `<wiki>/trash/`.
-- **Single backup path.** The wiki directory is a git repo mirrored to a
-  private GitLab project by `mem-git-sync` (commit + push after writes and on a
-  timer). There is no HTTP backup/restore endpoint and no Salt backup.
+- **Backup: git first.** The wiki directory is a git repo mirrored to a private
+  GitLab project by `mem-git-sync` (commit + push after writes and on a timer).
+  `mem backup --file ARCHIVE.tar.gz` and `mem restore --file ARCHIVE --into DIR`
+  are an optional CLI fallback (gzipped tar of the wiki, no `.git` or derived
+  files); there is no HTTP backup/restore endpoint and no Salt backup.
 
 ## 2. Page format
 
@@ -108,6 +110,9 @@ mem list [-json]                  # pages (title, slug, date, tags)
 mem show PAGE                     # raw markdown page
 mem search QUERY [-limit N] [-json]
 mem add PAGE TEXT [-source S]     # append a fact line (default source: cli)
+mem toc [--file PATH] [--check]   # regenerate the README.md table of contents
+mem backup --file ARCHIVE.tar.gz  # optional tar.gz snapshot (git is default)
+mem restore --file ARCHIVE.tar.gz --into EMPTY_DIR   # extract it
 mem organize                      # housekeeping (see §6)
 mem help
 ```
@@ -115,7 +120,11 @@ mem help
 The CLI reads/writes `MEM_WIKI_DIR` directly and needs no server. `show` looks
 up by slug, then by title. `search` joins all positional words into one query
 and defaults to limit 10. Output is plain text; `-json` is available on `list`
-and `search`. There is no TUI, web UI, backup/restore, reindex or legacy import.
+and `search`. `toc` rewrites the managed
+`<!-- mem-toc:start --> … <!-- mem-toc:end -->` block in `README.md` (sorted by
+title, one link and summary per page, `README` skipped); `--check` exits 1 when
+the block is stale. `mem-git-sync` runs it before each commit. There is no TUI,
+web UI, HTTP backup/restore, reindex or legacy import.
 
 ## 6. Organizer
 

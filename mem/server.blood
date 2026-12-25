@@ -737,6 +737,18 @@ fn dispatch_cli(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys
         std.sys.Stdio.write_out(page ?? "")?
         return true
     }
+    if cmd == "backup" {
+        std.sys.Stdio.write_out(cli_backup(rest))?
+        return true
+    }
+    if cmd == "restore" {
+        std.sys.Stdio.write_out(cli_restore(rest))?
+        return true
+    }
+    if cmd == "toc" {
+        std.sys.Stdio.write_out(cli_toc(rest))?
+        return true
+    }
     if cmd == "add" {
         let pos = positional(rest.clone())
         if pos.len() < 2 {

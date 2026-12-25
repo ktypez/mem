@@ -113,9 +113,12 @@ systemctl status memory.service
 systemctl --user list-timers 'mem-*'
 ```
 
-Backup is the GitLab mirror only: `mem-git-sync.timer` commits and pushes the
-wiki every 2 minutes, and the MCP bridge triggers it after writes. There is no
-encrypted backup path and no HTTP backup/restore endpoint.
+Backup is the GitLab mirror: `mem-git-sync.timer` commits and pushes the wiki
+every 2 minutes, and the MCP bridge triggers it after writes. There is no
+encrypted backup path and no HTTP backup/restore endpoint. For a portable
+snapshot outside git, `mem backup --file ARCHIVE.tar.gz` writes a tar.gz of the
+wiki; `mem restore --file ARCHIVE.tar.gz --into EMPTY_DIR` extracts it and you
+point `MEM_WIKI_DIR` there.
 
 Restore drill:
 

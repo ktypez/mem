@@ -58,3 +58,81 @@ test "cli flags" {
     assert pos[0] == "query"
     assert has_flag(args.clone(), "-limit")
 }
+
+test "toc block lists pages sorted and skips README" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "zeta.md"), std.bytes.of_str("---\ntitle: Zeta\n---\n\nlast\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "alpha.md"), std.bytes.of_str("---\ntitle: Alpha\n---\n\nfirst\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "README.md"), std.bytes.of_str("# Wiki\n"))?
+        let block = toc_block()
+        assert block.contains("<!-- mem-toc:start -->")
+        assert block.contains("[Alpha](alpha.md)")
+        assert block.contains("[Zeta](zeta.md)")
+        assert !block.contains("README.md")
+        let a = std.text.find(block, "[Alpha](alpha.md)")?
+        let z = std.text.find(block, "[Zeta](zeta.md)")?
+        assert a < z
+    }
+}
+
+test "toc splice replaces an existing block" {
+    let old = "# Wiki\n\n<!-- mem-toc:start -->\nold\n<!-- mem-toc:end -->\n\ntail\n"
+    let out = toc_splice(old, "<!-- mem-toc:start -->\nnew\n<!-- mem-toc:end -->")
+    assert out.contains("new")
+    assert !out.contains("old")
+    assert out.contains("tail")
+    assert out.starts_with("# Wiki\n\n")
+}
+
+test "toc splice appends when missing" {
+    let out = toc_splice("# Wiki\n", "<!-- mem-toc:start -->\nnew\n<!-- mem-toc:end -->")
+    assert out.starts_with("# Wiki\n\n")
+    assert out.contains("<!-- mem-toc:start -->")
+}
+
+test "cli toc writes the block into README" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Process.Test } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "alpha.md"), std.bytes.of_str("---\ntitle: Alpha\n---\n\nfirst\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "README.md"), std.bytes.of_str("# Wiki\n"))?
+        let out = cli_toc(Vec.new<str>())
+        assert out.contains("refreshed")
+        let raw = std.sys.Fs.read_text(std.path.join(dir, "README.md")) ?? ""
+        assert raw.contains("[Alpha](alpha.md)")
+        let again = cli_toc(Vec.new<str>())
+        assert again.contains("up to date")
+    }
+}
+
+test "backup needs a file argument" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Process.Test } {
+        let out = cli_backup(Vec.new<str>())
+        assert out.contains("usage: mem backup --file")
+    }
+}
+
+test "restore needs file and target" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Process.Test } {
+        let out = cli_restore(Vec.new<str>())
+        assert out.contains("usage: mem restore")
+    }
+}
+
+test "restore refuses a non-empty target" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Process.Test } {
+        let dir = wiki_dir()
+        let full = std.path.join(dir, "full")
+        std.sys.Fs.make_dir_all(full)?
+        std.sys.Fs.write_atomic(std.path.join(full, "x.md"), std.bytes.of_str("x\n"))?
+        let args = Vec.new<str>()
+        args.push("--file")
+        args.push("a.tar.gz")
+        args.push("--into")
+        args.push(std.path.join(dir, "full"))
+        let out = cli_restore(args)
+        assert out.contains("is not empty")
+    }
+}
