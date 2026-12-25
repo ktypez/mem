@@ -99,12 +99,18 @@ The `~/AGENTS.md` index block is refreshed by `mem-index`
 ## CLI
 
 ```sh
-mem server       # start the HTTP server
-mem organize     # dedupe fact lines, rotate trash, log the run
+mem server                        # start the HTTP server (default)
+mem list [-json]                  # list pages
+mem show PAGE                     # show a page (raw markdown)
+mem search QUERY [-limit N] [-json]
+mem add PAGE TEXT [-source S]     # append a fact line
+mem organize                      # dedupe, trash rotation, log the run
+mem help
 ```
 
-There is no CLI `list`/`show`/`search`/`add` and no web UI or TUI; use the HTTP
-API or the MCP bridge instead.
+The CLI reads/writes the wiki directory directly — no server needed. Output is
+plain text; `-json` gives machine-readable output for `list` and `search`.
+There is no web UI or TUI.
 
 ## Configuration
 

@@ -686,12 +686,83 @@ fn listen_addr() -> std.sys.SocketAddr needs { std.sys.Env } {
     std.sys.SocketAddr.v4(ip, port.to_u16())
 }
 
+fn dispatch_cli(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    if args.len() == 0 {
+        return false
+    }
+    let cmd = args[0].clone()
+    if cmd == "server" {
+        return false
+    }
+    let rest = Vec.new<str>()
+    for i in 1..args.len() {
+        rest.push(args[i].clone())
+    }
+    if cmd == "help" || cmd == "-h" || cmd == "--help" {
+        std.sys.Stdio.write_out(cli_help())?
+        return true
+    }
+    if cmd == "organize" {
+        std.sys.Stdio.write_out(cli_organize())?
+        return true
+    }
+    if cmd == "list" {
+        std.sys.Stdio.write_out(cli_list(rest))?
+        return true
+    }
+    if cmd == "search" {
+        let pos = positional(rest.clone())
+        if pos.is_empty() {
+            std.sys.Stdio.write_out("usage: mem search QUERY\n")?
+            return true
+        }
+        let query = std.text.join(pos, " ")
+        let limit_s = flag_value(rest, "-limit", "")
+        let limit = if limit_s.is_empty() { 10u64 } else { std.num.parse_u64(limit_s.trim()) ?? 10u64 }
+        let as_json = has_flag(rest, "-json") || has_flag(rest, "--json")
+        std.sys.Stdio.write_out(cli_search(query, limit, as_json))?
+        return true
+    }
+    if cmd == "show" {
+        let pos = positional(rest.clone())
+        if pos.is_empty() {
+            std.sys.Stdio.write_out("usage: mem show PAGE\n")?
+            return true
+        }
+        let page = cli_show(pos[0])
+        if page is .None {
+            std.sys.Stdio.write_out("page not found: ${pos[0]}\n")?
+            return true
+        }
+        std.sys.Stdio.write_out(page ?? "")?
+        return true
+    }
+    if cmd == "add" {
+        let pos = positional(rest.clone())
+        if pos.len() < 2 {
+            std.sys.Stdio.write_out("usage: mem add PAGE TEXT\n")?
+            return true
+        }
+        let source = flag_value(rest, "-source", "cli")
+        let text = ""
+        for i in 1..pos.len() {
+            if i > 1 {
+                text.push(" ")
+            }
+            text.push(pos[i])
+        }
+        std.sys.Stdio.write_out(cli_add(pos[0], text, source))?
+        return true
+    }
+    std.sys.Stdio.write_out("Unknown command: ${cmd}\nRun `mem help` for usage.\n")?
+    std.sys.Process.exit(1)
+    true
+}
+
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Host, MemApp } {
         let args = std.os.args()
-        if args.len() > 0 && args[0] == "organize" {
-            let res = run_organize()
-            std.sys.Stdio.write_out("organize run — pages=${res.pages} deduped=${res.deduped} crossPage=${res.cross_page} trashRemoved=${res.trash_removed}\n")?
+        if dispatch_cli(args)? {
             return
         }
         let listener = std.sys.Net.listen(listen_addr(), std.sys.ListenOptions {})?

@@ -1,0 +1,60 @@
+namespace mem
+
+test "cli list plain" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "billing.md"), std.bytes.of_str("---\ntitle: Billing\ntags: [ops]\nupdated: 2026-11-14T00:00:00Z\n---\n\nbody\n"))?
+        let out = cli_list(Vec.new<str>())
+        assert out.contains("Billing")
+        assert out.contains("billing")
+        assert out.contains("[ops]")
+        assert out.contains("(1 pages)")
+    }
+}
+
+test "cli show returns page" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "billing.md"), std.bytes.of_str("---\ntitle: Billing\n---\n\nbody\n"))?
+        let out = cli_show("billing") ?? ""
+        assert out.contains("title: Billing")
+    }
+}
+
+test "cli search plain and json" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "billing.md"), std.bytes.of_str("---\ntitle: Billing\n---\n\ninvoice sent monthly\n"))?
+        let plain = cli_search("invoice", 10, false)
+        assert plain.contains("## Billing (billing)")
+        assert plain.contains("(1 result(s))")
+        let js = cli_search("invoice", 10, true)
+        assert js.contains("\"query\": \"invoice\"")
+        assert js.contains("\"count\": 1")
+    }
+}
+
+test "cli add appends fact" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let out = cli_add("Ops", "deploy done", "tester")
+        assert out.contains("appended to \"Ops\"")
+        assert out.contains("created")
+        let p = load_page("Ops") ?? Page { slug: "", title: "", tags: Vec.new<str>(), body: "", created_at: "", updated_at: "", updated_by: "" }
+        assert p.body.contains("deploy done")
+    }
+}
+
+test "cli flags" {
+    let args = Vec.new<str>()
+    args.push("query")
+    args.push("words")
+    args.push("-limit")
+    args.push("5")
+    let pos = positional(args)
+    assert pos.len() == 2
+    assert pos[0] == "query"
+    assert has_flag(args.clone(), "-limit")
+}

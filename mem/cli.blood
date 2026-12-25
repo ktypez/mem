@@ -1,0 +1,141 @@
+namespace mem
+
+// CLI commands (list, show, search, add). They read/write the wiki directory
+// directly — no HTTP server needed — and return plain text for stdout.
+
+@derive(std.Json)
+pub struct SearchJson {
+    query: str,
+    results: Vec<SearchHit>,
+    count: u64,
+}
+
+pub fn cli_help() -> str {
+    "mem - Wiki Memory Service (v3, Blood)
+
+Usage:
+  mem server                    Start the HTTP server (default)
+  mem list [-json]              List wiki pages
+  mem show PAGE [-plain]        View a page (raw markdown)
+  mem search QUERY [-limit N] [-json]   Search the wiki
+  mem add PAGE TEXT [-source S] Append a fact line to a page
+  mem organize                  Housekeeping (dedupe, trash rotation)
+  mem help                      Show this help
+
+The wiki is markdown files in MEM_WIKI_DIR (default ~/mem-wiki).
+There is no search index: search is a live substring scan over the pages.
+"
+}
+
+fn pad_end(s: str, width: u64) -> str {
+    let out = s.clone()
+    let n = std.text.char_count(out)
+    let i = n
+    while i < width {
+        out.push(" ")
+        i += 1
+    }
+    out
+}
+
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name {
+            return true
+        }
+    }
+    false
+}
+
+fn flag_value(args: Vec<str>, name: str, fallback: str) -> str {
+    let i = 0u64
+    while i + 1 < args.len() {
+        if args[i] == name {
+            return args[i + 1].clone()
+        }
+        i += 1
+    }
+    fallback.clone()
+}
+
+// positional returns the non-flag arguments, skipping flag values.
+fn positional(args: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-limit" || a == "--limit" || a == "-source" || a == "--source" {
+            i += 2
+            continue
+        }
+        if a == "-json" || a == "--json" || a == "-plain" || a == "--plain" {
+            i += 1
+            continue
+        }
+        out.push(a)
+        i += 1
+    }
+    out
+}
+
+fn page_date(updated_at: str) -> str {
+    if updated_at.len() >= 10 {
+        updated_at[0..10].clone()
+    } else {
+        updated_at.clone()
+    }
+}
+
+pub fn cli_list(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+    let pages = list_pages()
+    if has_flag(args, "-json") || has_flag(args, "--json") {
+        let body = PageList { pages, count: pages.len() }
+        return "${std.json.encode_pretty(body)}\n"
+    }
+    let out = ""
+    for p in pages {
+        out.push("${pad_end(p.title, 40)} ${pad_end(p.slug, 18)} ${page_date(p.updated_at)}  [${std.text.join(p.tags, ",")}]\n")
+    }
+    out.push("(${pages.len()} pages)\n")
+    out
+}
+
+pub fn cli_show(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let slug = slugify(name)
+    let p = load_page(slug)
+    if p is .None {
+        let s = slug_for_title(name)
+        let p2 = load_page(s)
+        if p2 is .Some(page) {
+            return .Some(render_page(page))
+        }
+        return .None
+    }
+    let page = p ?? Page { slug: "", title: "", tags: Vec.new<str>(), body: "", created_at: "", updated_at: "", updated_by: "" }
+    .Some(render_page(page))
+}
+
+pub fn cli_search(query: str, limit: u64, as_json: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let hits = search_wiki(query, limit)
+    if as_json {
+        let body = SearchJson { query: query.clone(), results: hits, count: hits.len() }
+        return "${std.json.encode_pretty(body)}\n"
+    }
+    let out = ""
+    for h in hits {
+        out.push("## ${h.title} (${h.slug})\n${h.excerpt}\n\n")
+    }
+    out.push("(${hits.len()} result(s))\n")
+    out
+}
+
+pub fn cli_add(page: str, text: str, source: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let (p, created) = append_fact(page, "", text, source)
+    let verb = if created { "created".clone() } else { "updated".clone() }
+    "appended to \"${p.title}\" (page ${p.slug}, ${verb})\n"
+}
+
+pub fn cli_organize() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let res = run_organize()
+    "organize run — pages=${res.pages} deduped=${res.deduped} crossPage=${res.cross_page} trashRemoved=${res.trash_removed}\n"
+}

@@ -103,12 +103,19 @@ Not implemented.
 ## 5. CLI
 
 ```
-mem server       # HTTP service (default bind 127.0.0.1:3200)
-mem organize     # housekeeping (see §6)
+mem server                        # HTTP service (default bind 127.0.0.1:3200)
+mem list [-json]                  # pages (title, slug, date, tags)
+mem show PAGE                     # raw markdown page
+mem search QUERY [-limit N] [-json]
+mem add PAGE TEXT [-source S]     # append a fact line (default source: cli)
+mem organize                      # housekeeping (see §6)
+mem help
 ```
 
-The Go-only commands (`list`, `show`, `search`, `add`, `tui`, `backup`,
-`restore`, `reindex`, `import-legacy`) are not part of the Blood binary.
+The CLI reads/writes `MEM_WIKI_DIR` directly and needs no server. `show` looks
+up by slug, then by title. `search` joins all positional words into one query
+and defaults to limit 10. Output is plain text; `-json` is available on `list`
+and `search`. There is no TUI, web UI, backup/restore, reindex or legacy import.
 
 ## 6. Organizer
 
