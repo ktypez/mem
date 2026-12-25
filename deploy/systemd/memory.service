@@ -1,0 +1,27 @@
+[Unit]
+Description=mem — Wiki Memory Service (Blood: markdown pages + substring search)
+After=network.target vaultctl.service
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+# Non-secret config (MEM_WIKI_DIR, MEM_LISTEN_ADDR, MEM_TRASH_DAYS).
+EnvironmentFile=__ENV_FILE__
+# The bearer token is injected from vaultctl at process start and never
+# stored in this unit or in the env file.
+ExecStart=__EXEC_SERVER__
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

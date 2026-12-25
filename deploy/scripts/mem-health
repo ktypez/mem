@@ -1,0 +1,12 @@
+#!/bin/sh
+# Restart the shared mem wiki if it stops answering, including a clean manual stop.
+ADDR="${MEM_LISTEN_ADDR:-127.0.0.1:3200}"
+HOST="${ADDR%:*}"
+PORT="${ADDR##*:}"
+case "$HOST" in
+  ""|0.0.0.0|"::"|"[::]") HOST=127.0.0.1 ;;
+esac
+if ! curl -sf -m 5 -o /dev/null "http://${HOST}:${PORT}/health"; then
+  logger -t mem-health "mem not answering on ${HOST}:${PORT}; restarting memory.service"
+  systemctl restart memory.service
+fi

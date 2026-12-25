@@ -1,0 +1,2 @@
+# Memory pages are append-only facts: keep both sides on conflict.
+*.md merge=union

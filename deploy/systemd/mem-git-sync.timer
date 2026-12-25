@@ -1,0 +1,11 @@
+[Unit]
+Description=mem — periodic memory wiki sync
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=mem — sync memory wiki with the git remote
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=MEM_WIKI_DIR=__WIKI_DIR__
+ExecStart=__PREFIX__/mem-git-sync
+TimeoutStartSec=120

@@ -1,0 +1,8 @@
+# Derived or temporary files that never belong in the wiki mirror.
+.mem-index.db
+.mem-index.db-shm
+.mem-index.db-wal
+*.db
+*.db-*
+*.tmp
+public/

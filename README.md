@@ -135,14 +135,19 @@ blood test                                             # workspace: 21 tests
 (cd mem-index && blood build --release)                # -> mem-index/mem_index
 ```
 
-Deploy on the lab host:
+## Setup (fresh clone)
 
 ```sh
-sudo install -m 0755 mem/mem /usr/local/bin/mem
-sudo install -m 0755 mem-mcp/mem_mcp /usr/local/bin/mem-mcp
-sudo install -m 0755 mem-index/mem_index /usr/local/bin/mem-index
-sudo systemctl restart memory.service
+./deploy/setup.sh --wiki-dir ~/mem-wiki --git-remote git@gitlab-mem:ktypez/mem-wiki.git
+./deploy/pilot.sh
 ```
+
+`deploy/setup.sh` installs the binaries, prepares the wiki directory (git-backed
+when `--git-remote` is given), stores the API token in `vaultctl` (or falls back
+to the env file when the vault is unavailable), writes `/etc/mem/mem.env`, and
+installs the system/user systemd units. `deploy/pilot.sh` runs a throwaway
+end-to-end smoke test (CLI, HTTP auth, MCP bridge). See [docs/SETUP.md](docs/SETUP.md)
+and [docs/PILOT.md](docs/PILOT.md).
 
 ## History
 

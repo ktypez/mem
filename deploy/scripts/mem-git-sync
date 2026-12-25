@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# mem-git-sync — reconcile the memory wiki (Markdown pages) with its git remote.
+#
+# Called three ways:
+#   * systemd timer (mem-git-sync.timer) every couple of minutes
+#   * in the background right after a write (the MCP bridge)
+#   * by hand when a merge needs a human
+#
+# The wiki directory is the source of truth; the remote is a durable mirror that
+# other hosts pull from. *.md files merge with git's built-in `union` driver (see
+# .gitattributes) so concurrent appends to the same page are kept, not dropped.
+#
+# Env: MEM_WIKI_DIR, MEM_GIT_REMOTE (default origin), MEM_GIT_BRANCH (default main)
+set -uo pipefail
+
+WIKI="${MEM_WIKI_DIR:-$HOME/mem-wiki}"
+REMOTE="${MEM_GIT_REMOTE:-origin}"
+BRANCH="${MEM_GIT_BRANCH:-main}"
+HOST="$(hostname -s 2>/dev/null || echo unknown)"
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=10}"
+
+log() { logger -t mem-git-sync -- "$*" 2>/dev/null || true; printf '%s\n' "$*"; }
+
+[ -d "$WIKI/.git" ] || { log "not a git repo: $WIKI"; exit 0; }
+cd "$WIKI" || exit 0
+
+# One sync at a time; a second caller just leaves the work to the first.
+exec 9>"$WIKI/.git/mem-sync.lock"
+flock -n 9 || { exit 0; }
+
+# 1. Commit local work (agent appends via the service, hand edits in an editor).
+if [ -n "$(git status --porcelain)" ]; then
+  git add -A
+  if ! git diff --cached --quiet; then
+    git -c user.name="${GIT_AUTHOR_NAME:-mem-sync}" \
+        -c user.email="${GIT_AUTHOR_EMAIL:-mem-sync@localhost}" \
+        commit -q -m "memory: sync ${HOST} $(date -u +%FT%TZ)" ||
+      { log "commit failed"; exit 1; }
+  fi
+fi
+
+# 2. Rebase onto the remote so appends from other hosts land here.
+if ! git pull --rebase --autostash -q "$REMOTE" "$BRANCH"; then
+  git rebase --abort 2>/dev/null || true
+  log "pull/rebase failed — conflicts need a human in $WIKI"
+  exit 1
+fi
+
+# 3. Publish.
+if ! git push -q "$REMOTE" "$BRANCH"; then
+  log "push failed"
+  exit 1
+fi
+
+exit 0

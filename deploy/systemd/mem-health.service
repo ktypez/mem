@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart mem (memory.service) if it stops answering
+
+[Service]
+Type=oneshot
+ExecStart=__PREFIX__/mem-health

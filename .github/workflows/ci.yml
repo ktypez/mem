@@ -25,3 +25,9 @@ jobs:
           blood pkg lock
           blood check
           blood test
+      - name: Check deploy scripts
+        run: |
+          bash -n deploy/setup.sh
+          bash -n deploy/pilot.sh
+          bash -n deploy/scripts/mem-git-sync
+          sh -n deploy/scripts/mem-health
