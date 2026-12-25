@@ -110,6 +110,16 @@ test "backlinks find referring pages" {
     }
 }
 
+test "README is never a backlink" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "README.md"), std.bytes.of_str("---\ntitle: README\n---\n\n- [b](b.md)\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "b.md"), std.bytes.of_str("---\ntitle: B\n---\n\n- y\n"))?
+        assert backlinks_of("b").is_empty()
+    }
+}
+
 test "nested topic resolves to the existing page" {
     provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
         let dir = wiki_dir()

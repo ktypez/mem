@@ -106,7 +106,9 @@ a new block; a failed fetch leaves the file untouched.
 
 ```sh
 mem server                        # start the HTTP server (default)
-mem list [-json]                  # list pages
+mem list [--folder F] [--tag T] [-json]   # list pages, optionally filtered
+mem orphans                        # pages no other page links to
+mem stale [--days N]               # pages not updated in N days (default 30)
 mem show PAGE                     # show a page (raw markdown)
 mem search QUERY [-limit N] [-json]
 mem add PAGE TEXT [-source S]     # append a fact line

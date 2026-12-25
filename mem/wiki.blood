@@ -522,7 +522,9 @@ pub fn backlinks_of(slug: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
         return out
     }
     for p in list_pages() {
-        if p.slug == target {
+        if p.slug == target || p.slug == "README" {
+            // README is the generated table of contents; it links every page
+            // and would show up as a backlink everywhere.
             continue
         }
         let links = page_links(p)

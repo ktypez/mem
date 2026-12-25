@@ -111,7 +111,9 @@ Not implemented.
 
 ```
 mem server                        # HTTP service (default bind 127.0.0.1:3200)
-mem list [-json]                  # pages (title, slug, date, tags)
+mem list [--folder F] [--tag T] [-json]   # pages (title, slug, date, tags)
+mem orphans                        # pages no other page links to
+mem stale [--days N]               # pages not updated in N days (default 30)
 mem show PAGE                     # raw markdown page
 mem search QUERY [-limit N] [-json]
 mem add PAGE TEXT [-source S]     # append a fact line (default source: cli)

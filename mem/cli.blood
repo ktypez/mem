@@ -15,7 +15,9 @@ pub fn cli_help() -> str {
 
 Usage:
   mem server                    Start the HTTP server (default)
-  mem list [-json]              List wiki pages
+  mem list [--folder F] [--tag T] [-json]   List wiki pages (optionally filtered)
+  mem orphans                   List pages no other page links to
+  mem stale [--days N]          List pages not updated in N days (default 30)
   mem show PAGE [-plain]        View a page (raw markdown)
   mem search QUERY [-limit N] [-json]   Search the wiki
   mem add PAGE TEXT [-source S] Append a fact line to a page
@@ -91,7 +93,19 @@ fn page_date(updated_at: str) -> str {
 }
 
 pub fn cli_list(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
-    let pages = list_pages()
+    let all = list_pages()
+    let folder = flag_value(args, "--folder", "")
+    let tag = flag_value(args, "--tag", "")
+    let pages = Vec.new<Page>()
+    for p in all {
+        if !folder.is_empty() && !p.slug.starts_with("${folder}/") && p.slug != folder {
+            continue
+        }
+        if !tag.is_empty() && !p.tags.contains(tag) {
+            continue
+        }
+        pages.push(p.clone())
+    }
     if has_flag(args, "-json") || has_flag(args, "--json") {
         let body = PageList { pages, count: pages.len() }
         return "${std.json.encode_pretty(body)}\n"
@@ -248,6 +262,68 @@ pub fn toc_splice(text: str, block: str) -> str {
 
 // cli_toc rewrites the managed block in <wiki>/README.md (or --file PATH).
 // Returns a one-line summary; --check exits 1 when the block is stale.
+// cli_orphans lists pages that no other page points at (neither a markdown
+// link nor a related entry) — the pages to review or link into the wiki.
+pub fn cli_orphans() -> str needs { std.sys.Env, std.sys.Fs } {
+    let out = ""
+    let n = 0u64
+    for p in list_pages() {
+        if p.slug == "README" || p.slug == "Inbox" {
+            continue
+        }
+        if backlinks_of(p.slug).is_empty() {
+            out.push("${p.slug}\n")
+            n += 1
+        }
+    }
+    out.push("(${n} orphan page(s))\n")
+    out
+}
+
+// cli_stale lists pages whose `updated` date is older than `days` days.
+pub fn cli_stale(days: u64) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let out = ""
+    let n = 0u64
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let now_day = if now.len() >= 10 { now[0..10].clone() } else { now.clone() }
+    let today = date_days(now_day)
+    for p in list_pages() {
+        if p.slug == "README" {
+            continue
+        }
+        let d = page_date(p.updated_at)
+        let pd = date_days(d)
+        if pd == 0 || today == 0 || today <= pd + days {
+            continue
+        }
+        out.push("${pad_end(d, 12)} ${pad_end(p.slug, 40)} ${p.title}\n")
+        n += 1
+    }
+    out.push("(${n} page(s) not updated in ${days} days)\n")
+    out
+}
+
+// date_days converts YYYY-MM-DD to a day number (days since 1970-01-01), so
+// two dates can be compared without any calendar library. 0 means "unknown".
+fn date_days(s: str) -> u64 {
+    if s.len() < 10 {
+        return 0
+    }
+    let y = std.num.parse_u64(s[0..4].trim()) ?? 0
+    let m = std.num.parse_u64(s[5..7].trim()) ?? 0
+    let d = std.num.parse_u64(s[8..10].trim()) ?? 0
+    if y == 0 || m == 0 || m > 12 || d == 0 || d > 31 {
+        return 0
+    }
+    let yy = if m <= 2 { y - 1 } else { y.clone() }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
 pub fn cli_toc(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let file = flag_value(args, "--file", "README.md")
     let path = if file.starts_with("/") {

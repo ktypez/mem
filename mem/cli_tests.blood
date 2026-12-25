@@ -136,3 +136,52 @@ test "restore refuses a non-empty target" {
         assert out.contains("is not empty")
     }
 }
+
+test "cli list filters by folder and tag" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        let services = std.path.join(dir, "services")
+        std.sys.Fs.make_dir_all(services)?
+        std.sys.Fs.write_atomic(std.path.join(services, "mem.md"), std.bytes.of_str("---\ntitle: mem\ntags: [memory, service, mem]\nupdated: 2026-12-01T00:00:00Z\n---\n\n- a\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "inbox.md"), std.bytes.of_str("---\ntitle: inbox\ntags: [memory]\nupdated: 2026-12-01T00:00:00Z\n---\n\n- b\n"))?
+        let by_folder = cli_list({ let a = Vec.new<str>(); a.push("--folder"); a.push("services"); a })
+        assert by_folder.contains("services/mem")
+        assert !by_folder.contains("inbox")
+        assert by_folder.contains("(1 pages)")
+        let by_tag = cli_list({ let a = Vec.new<str>(); a.push("--tag"); a.push("mem"); a })
+        assert by_tag.contains("services/mem")
+        assert by_tag.contains("(1 pages)")
+        let none = cli_list({ let a = Vec.new<str>(); a.push("--tag"); a.push("nope"); a })
+        assert none.contains("(0 pages)")
+    }
+}
+
+test "cli orphans reports pages nobody links to" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "a.md"), std.bytes.of_str("---\ntitle: A\nrelated: [b]\n---\n\n- x\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "b.md"), std.bytes.of_str("---\ntitle: B\n---\n\n- y\n"))?
+        std.sys.Fs.write_atomic(std.path.join(dir, "c.md"), std.bytes.of_str("---\ntitle: C\n---\n\n- z\n"))?
+        let out = cli_orphans()
+        assert out.contains("a")
+        assert !out.contains("b\n")
+        assert out.contains("c")
+        assert out.contains("(2 orphan page(s))")
+    }
+}
+
+test "cli stale reports old pages only" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = wiki_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "old.md"), std.bytes.of_str("---\ntitle: Old\nupdated: 2020-01-01T00:00:00Z\n---\n\n- x\n"))?
+        let today = std.time.format_rfc3339(std.sys.Clock.wall())
+        let today = today[0..10].clone()
+        std.sys.Fs.write_atomic(std.path.join(dir, "new.md"), std.bytes.of_str("---\ntitle: New\nupdated: ${today}T00:00:00Z\n---\n\n- y\n"))?
+        let out = cli_stale(30)
+        assert out.contains("old")
+        assert !out.contains("new")
+        assert out.contains("(1 page(s) not updated in 30 days)")
+    }
+}
